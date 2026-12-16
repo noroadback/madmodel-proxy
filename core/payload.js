@@ -77,8 +77,8 @@ function normalizePayload(payload, model, meta, maxOutputTokens, toolStripRules)
     delete payload.n;
     applied.push('-n');
   }
-  // 在翻译字段前读取思考意图，供输出预算下限使用。
-  const wantsNoThinking = readThinkingIntent(payload) === false;
+  // 已知没有布尔开关时，不能根据关闭意图取消推理预算下限。
+  const wantsNoThinking = meta?.thinkingParam !== null && readThinkingIntent(payload) === false;
   // 两种输出预算参数先合并，再统一约束；同时存在时以新键为准。
   if (typeof payload.max_completion_tokens === 'number') {
     payload.max_tokens = payload.max_completion_tokens;
@@ -108,7 +108,7 @@ function normalizePayload(payload, model, meta, maxOutputTokens, toolStripRules)
 const TOOL_DEF_TOKENS = 20;
 // 模板与本地计数仍可能有偏差，不把输出预算压到估算窗口的最后一个 token。
 const CONTEXT_RESERVE_TOKENS = 1024;
-function estimatePromptBudget(payload, promptTokens = 0, marginRatio = 0) {
+function estimateTextBudget(payload, promptTokens, marginRatio) {
   const toolCount = Array.isArray(payload?.tools) ? payload.tools.length : 0;
   const toolReserveTokens = toolCount * TOOL_DEF_TOKENS;
   const marginTokens = Math.ceil(promptTokens * marginRatio);
@@ -117,8 +117,26 @@ function estimatePromptBudget(payload, promptTokens = 0, marginRatio = 0) {
     toolReserveTokens,
     marginTokens,
     reserveTokens: CONTEXT_RESERVE_TOKENS + toolReserveTokens + marginTokens,
-    ...estimateVisionBudget(payload),
   };
+}
+
+function estimatePromptBudget(payload, promptTokens = 0, marginRatio = 0, vision = estimateVisionBudget(payload)) {
+  return { ...estimateTextBudget(payload, promptTokens, marginRatio), ...vision };
+}
+
+// 两步检查共用本次请求的图片估值。窗口恰好用尽时仍分词，保留边界诊断。
+function createPromptBudget(payload, contextWindow, marginRatio = 0) {
+  const budget = payload.max_tokens === undefined ? 0 : payload.max_tokens;
+  let vision;
+  function fits(upper, hasImage) {
+    if (!Number.isSafeInteger(budget) || budget < 0 || upper + budget >= contextWindow) return false;
+    const { reserveTokens } = estimateTextBudget(payload, upper, marginRatio);
+    const room = contextWindow - upper - budget - reserveTokens;
+    if (room <= 0 || !hasImage || !budget) return room > 0;
+    vision ??= estimateVisionBudget(payload);
+    return vision.imageTokensEstimate + vision.imageMarginTokens < room;
+  }
+  return { fits, estimate: tokens => estimatePromptBudget(payload, tokens, marginRatio, vision) };
 }
 
 function fitTokenBudget(promptTokens, payload, contextWindow,
@@ -159,5 +177,5 @@ function fitTokenBudget(promptTokens, payload, contextWindow,
   };
 }
 
-module.exports = { parseJsonBody, normalizePayload, fitTokenBudget, estimatePromptBudget,
+module.exports = { parseJsonBody, normalizePayload, fitTokenBudget, estimatePromptBudget, createPromptBudget,
   TOOL_DEF_TOKENS, CONTEXT_RESERVE_TOKENS };

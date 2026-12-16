@@ -18,6 +18,7 @@ const credentials = require('../platform/credentials');
 const { atomicWrite } = require('../platform/file-store');
 const { normalizeReasoningDelta } = require('../core/thinking');
 const { getModelMeta } = require('../core/model-registry');
+const { parseJsonBody } = require('../core/payload');
 const { detectProtocol, toChatPayload, wrapContext, errorBody } = require('../core/protocol-bridge');
 
 function sendJson(res, status, value, extraHeaders) {
@@ -562,29 +563,25 @@ function createHttpServer({ config, service, getToken, modelRegistry }) {
     // 是最后一道,应当同样自足)
     ctx.setThinkingFields = fields => { thinkingFields = fields; };
 
-    // 协议翻译只发生在这一层：请求先转成 chat payload，响应出口由包装后的
-    // ctx 翻译回客户端协议。core/proxy-service.js 全程只认 chat，无需改动。
+    // 转换后直接传递 chat 对象，避免大请求再编码、复制和解析一次。
+    // rawBody、size 和失败记录始终对应客户端实际上传的字节。
     let target = ctx;
     if (protocol !== 'chat') {
       let original;
       try {
-        original = JSON.parse(rawBody.toString('utf8'));
+        original = parseJsonBody(rawBody);
       } catch (e) {
-        service.logReq(req, 400, started, size, 'invalid-json');
-        return sendJson(res, 400, errorBody(protocol, 400, `请求体不是合法 JSON: ${e.message}`));
+        const invalidShape = e.code === 'INVALID_PAYLOAD';
+        service.logReq(req, 400, started, size, invalidShape ? 'invalid-payload' : 'invalid-json');
+        return sendJson(res, 400, errorBody(protocol, 400, invalidShape ? '请求体必须是 JSON 对象' : e.message));
       }
-      if (!original || typeof original !== 'object' || Array.isArray(original)) {
-        service.logReq(req, 400, started, size, 'invalid-payload');
-        return sendJson(res, 400, errorBody(protocol, 400, '请求体必须是 JSON 对象'));
-      }
-      let chatRaw;
       try {
-        chatRaw = Buffer.from(JSON.stringify(toChatPayload(original, protocol, config.model)));
-      } catch (e) {
-        service.logReq(req, 500, started, size, `translate-error: ${e.message}`);
-        return sendJson(res, 500, errorBody(protocol, 500, `协议转换失败: ${e.message}`));
+        target = wrapContext(ctx, protocol, original);
+        target.chatPayload = toChatPayload(original, protocol, config.model);
+      } catch {
+        service.logReq(req, 500, started, size, 'translate-error');
+        return sendJson(res, 500, errorBody(protocol, 500, '协议转换失败'));
       }
-      target = wrapContext(ctx, protocol, original, chatRaw);
     }
     return service.handleRequest(target);
   }

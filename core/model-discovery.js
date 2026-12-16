@@ -164,11 +164,13 @@ function parseModelList(source) {
     };
     const id = pick('value');
     if (typeof id !== 'string' || !id) continue;
+    const thinkingParam = pick('thinkingParam');
     models.push({
       id,
       label: label || id,
       supportImage: pick('supportImage'),
-      thinkingParam: pick('thinkingParam'),
+      // Bundle 也可能用带引号的 null 表示没有布尔开关。
+      thinkingParam: thinkingParam === 'null' ? null : thinkingParam,
       thinkingField: pick('thinkingField'),
       effortOptions: pick('effortOptions'),
     });

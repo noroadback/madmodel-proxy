@@ -26,7 +26,7 @@ const PIECE_CACHE_LIMIT = 65536;
 const PIECE_CACHE_CHARS = 1 * 1024 * 1024;
 const TEXT_CACHE_CHARS = 8 * 1024 * 1024;
 
-// ---- BPE 合并的实现(模块级,签名为 (piece, mergeRank, vocab) -> token 数) ----
+// ---- BPE 合并的实现(模块级,签名为 (piece, mergeRank) -> token 数) ----
 
 // 堆式实现(1.8.1 起的生产路径):链表 + 最小堆,整体 O(n log n)。
 // 正确性约束(与测试中的旧算法对照，见 test/tokenizer.test.js):
@@ -37,9 +37,12 @@ const TEXT_CACHE_CHARS = 8 * 1024 * 1024;
 //     rank 与相邻关系即可完成惰性失效校验(节点死亡/字符变/相邻变都拒)
 // 取代旧实现的原因:数组全扫描 + splice 最坏 O(n²),8KB 同字符实测
 // 1021ms、6,000 无标点中文 9305ms,同步阻塞整个代理事件循环
-function heapBpe(piece, mergeRank, vocab) {
+function heapBpe(piece, mergeRank) {
   const n = piece.length;
-  if (n < 2) return n === 1 && vocab.has(piece) ? 1 : 0;
+  if (n < 2) return n;
+  // 随包词表覆盖全部 256 个字节符号和每条合并规则的产物，见 tokenizer.test.js。
+  // 初始每个字节一个 token，成功合并一次就少一个，无需另建词表索引或遍历结果。
+  let count = n;
   // 链表:ch/prv/nxt 平行数组,下标即节点 id;左节点吸收右节点,故表头 0 永不死。
   // 尾节点哨兵为 -1(nxt[n-1] = -1),计数遍历以 i !== -1 终止。
   // alive 是失效校验的关键:被吸收的节点其 nxt/ch 都不会被改写,仅凭
@@ -88,6 +91,7 @@ function heapBpe(piece, mergeRank, vocab) {
     if (mergeRank.get(ch[li] + ' ' + ch[ri]) !== rank) continue; // 左字符已变
     ch[li] += ch[ri];
     alive[ri] = false;
+    count--;
     const after = nxt[ri];
     nxt[li] = after;
     if (after !== -1) prv[after] = li;
@@ -101,16 +105,13 @@ function heapBpe(piece, mergeRank, vocab) {
       if (r !== undefined) hpush([r, li, after]);
     }
   }
-  let c = 0;
-  for (let i = 0; i !== -1; i = nxt[i]) if (vocab.has(ch[i])) c += 1;
-  return c;
+  return count;
 }
 
 function createTokenizer(model, opts = {}) {
   const byteToUni = buildByteToUni();
   const mergeRank = new Map(); // "a b"(byte-level 字符对) -> 合并优先级
   model.model.merges.forEach((m, i) => mergeRank.set(m, i));
-  const vocab = new Set(Object.keys(model.model.vocab));
   const addedTokens = new Set((model.added_tokens || []).map(t => t.content));
 
   // 正则字面量带 g 标志有 lastIndex 状态,splitIsolated 每次复位;不可复用同一个正则对象跨调用
@@ -132,13 +133,13 @@ function createTokenizer(model, opts = {}) {
 
   const pieceCache = new Map(); // piece(byte-level 映射后) -> token 数
   let pieceCacheChars = 0;
-  // BPE 实现可注入(opts.bpeImpl,签名 (piece, mergeRank, vocab) -> token 数):
+  // BPE 实现可注入(opts.bpeImpl,签名 (piece, mergeRank) -> token 数):
   // 默认堆式，测试可注入旧算法做差分验证。
   const bpeImpl = typeof opts.bpeImpl === 'function' ? opts.bpeImpl : heapBpe;
   function bpeCount(piece) {
     let c = pieceCache.get(piece);
     if (c !== undefined) return c;
-    c = bpeImpl(piece, mergeRank, vocab);
+    c = bpeImpl(piece, mergeRank);
     if (piece.length > PIECE_CACHE_CHARS) return c;
     while (pieceCache.size >= PIECE_CACHE_LIMIT || pieceCacheChars + piece.length > PIECE_CACHE_CHARS) {
       const oldest = pieceCache.keys().next().value;
@@ -184,56 +185,23 @@ function createTokenizer(model, opts = {}) {
     return c;
   }
 
-  // 单条消息的可计内容:content 为字符串或 OpenAI 分段数组。
-  // 这里只计文本与工具字段，图片余量在 payload.js 中单独预留。
-  function countMessage(m) {
-    const c = m?.content;
-    let total = typeof c === 'string' ? countText(c)
-      : Array.isArray(c) ? c.reduce((s, p) => s + (typeof p?.text === 'string' ? countText(p.text) : 0), 0)
-        : 0;
-    // 工具循环会把历史思考一并回传；即使上游有时丢弃旧轮次，也按保守口径计入。
-    // 同义字段只计一次，正文中的普通 text 则保持独立。
-    if (m?.role === 'assistant') total += countText(readReasoningDelta(m) || '');
-    if (Array.isArray(m?.tool_calls)) {
-      for (const tc of m.tool_calls) {
-        total += countText(tc?.function?.name || '');
-        total += countText(typeof tc?.function?.arguments === 'string' ? tc.function.arguments : '');
-      }
-    }
-    return total;
+  // 预算上界和完整分词共用文本提取、工具序列化与模板计量。
+  function countPreparedPrompt({ parts, overhead }) {
+    return parts.reduce((total, text) => total + countText(text), overhead);
   }
+  function countPromptTokens(payload) { return countPreparedPrompt(preparePrompt(payload)); }
 
-  // chat payload 的 prompt token 数(上游口径的本地复刻)。
-  // 模板固定开销按 2026-09-10 oracle 校准:纯文本消息按 2+2n(实测 [u]=4/
-  // [s,u]=4/[u,a]=5/[u,a,u]=8,本式恒高估 0~2,安全向);assistant 的每个
-  // tool_call 与 tool 结果消息各有模板标记(+24/+18,实测合计 ≈30/对,
-  // 略高估);tool_call_id 不渲染进 prompt(实测长 id 差 0)。tools 定义区
-  // 被上游渲染为前导文案+逐 tool 块(实测基数 229+每 tool ≈ 其 JSON 序列化
-  // 计数),取 236+Σ(序列化+2) 保守向
-  function countPromptTokens(payload) {
-    const msgs = Array.isArray(payload?.messages) ? payload.messages : [];
-    let total = 2 + 2 * msgs.length;
-    for (const m of msgs) {
-      total += countMessage(m);
-      if (Array.isArray(m?.tool_calls)) total += 24 * m.tool_calls.length;
-      if (m?.role === 'tool') total += 18;
-    }
-    if (Array.isArray(payload?.tools)) {
-      total += 236 + payload.tools.reduce((s, t) => s + countText(JSON.stringify(t)) + 2, 0);
-    }
-    return total;
-  }
-
-  return { countText, countPromptTokens };
+  return { countText, countPromptTokens, countPreparedPrompt };
 }
 
-// 用与精确计数相同的字段提取最小工作集。先限制总字符数和片段数，再交 worker。
+// 按实测模板预留 2+2n，每个工具调用与结果额外 24/18，工具定义区 236+2n。
+// 历史思考按别名只计一次。图片由预算模块单独估算，不将 Base64 交给分词器。
 // null 表示无法在预算内精确计数，不能当作 token 数参与本地 413 判定。
 function preparePrompt(payload, { maxChars = Infinity, maxParts = Infinity } = {}) {
   const msgs = Array.isArray(payload?.messages) ? payload.messages : [];
   if (msgs.length > maxParts) return null;
   const parts = [];
-  let chars = 0, overhead = 2 + 2 * msgs.length, limited = false;
+  let chars = 0, overhead = 2 + 2 * msgs.length, limited = false, hasImage = false;
   const add = text => {
     if (typeof text !== 'string' || !text || limited) return;
     chars += text.length;
@@ -244,7 +212,10 @@ function preparePrompt(payload, { maxChars = Infinity, maxParts = Infinity } = {
     if (typeof m?.content === 'string') add(m.content);
     else if (Array.isArray(m?.content)) {
       if (m.content.length > maxParts) return null;
-      for (const item of m.content) add(item?.text);
+      for (const item of m.content) {
+        if (item?.type === 'image_url') hasImage = true;
+        add(item?.text);
+      }
     }
     if (m?.role === 'assistant') add(readReasoningDelta(m));
     if (Array.isArray(m?.tool_calls)) {
@@ -260,11 +231,10 @@ function preparePrompt(payload, { maxChars = Infinity, maxParts = Infinity } = {
     overhead += 236 + 2 * payload.tools.length;
     for (const tool of payload.tools) { add(JSON.stringify(tool)); if (limited) return null; }
   }
-  return { parts, chars, overhead };
+  return { parts, chars, overhead, hasImage };
 }
 
-// 默认实例:懒加载 vendor 分词器(7.8MB JSON 解析约 300ms,一次性;启动
-// 预热见 proxy.js)。测试用 createTokenizer 直接注入,不走文件
+// 正常代理请求只在分词线程内按需加载一次词表。
 let defaultTokenizer = null;
 function getTokenizer() {
   if (!defaultTokenizer) {

@@ -5,7 +5,7 @@ require('../scripts/isolated-env').isolate();
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseJsonBody, normalizePayload, fitTokenBudget, estimatePromptBudget,
+const { parseJsonBody, normalizePayload, fitTokenBudget, estimatePromptBudget, createPromptBudget,
   CONTEXT_RESERVE_TOKENS } = require('../core/payload');
 
 const MODEL = 'DeepSeek-V4-Flash-0731';
@@ -535,6 +535,23 @@ function imageMessages(count) {
     type: 'image_url', image_url: { url: screenshot },
   })) }];
 }
+
+test('临界预算只检查一次图片头，图片估值不跨请求复用', () => {
+  let reads = 0;
+  const image = { type: 'image_url', image_url: { get url() { reads++; return screenshot; } } };
+  const body = { model: 'DeepSeek-V4.1-Flash', max_tokens: 1024, messages: [{ role: 'user', content: [image] }] };
+  const window = 1024 + CONTEXT_RESERVE_TOKENS + 715 + 8 + 10;
+  const budget = createPromptBudget(body, window);
+  assert.strictEqual(budget.fits(30, true), false);
+  assert.strictEqual(budget.fits(10, true), false, '恰好用尽窗口时保留边界诊断');
+  assert.strictEqual(budget.estimate(6).imageTokensEstimate, 715);
+  assert.strictEqual(reads, 1);
+  assert.strictEqual(createPromptBudget(body, window).fits(9, true), true);
+  assert.strictEqual(reads, 2);
+  delete body.max_tokens;
+  assert.strictEqual(createPromptBudget(body, window).fits(30, true), true);
+  assert.strictEqual(reads, 2, '未指定输出时图片不能改变本地放行决定');
+});
 
 test('图片公式与软余量独立于工具、模板和文本硬余量', () => {
   const budget = estimatePromptBudget({ model: 'DeepSeek-V4.1-Flash',

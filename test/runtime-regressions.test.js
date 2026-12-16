@@ -74,6 +74,57 @@ async function run(body, responses, overrides = {}) {
   return { ctx, seen };
 }
 
+test('快速模式只改变三个已知模型的默认值，尊重客户端开关和档位', async t => {
+  t.mock.method(console, 'log', () => {});
+  assert.equal(config.fastMode, false);
+  const ds = 'DeepSeek-V4.1-Flash', qwen = 'qwen3.8-27b', glm = 'GLM-5.3-Flash';
+  for (const [model, input, kwargs, effort, budget] of [
+    [ds, {}, { thinking: false }, undefined, 16],
+    [qwen, {}, { enable_thinking: false }, undefined, 16],
+    [glm, {}, undefined, 'low', 512],
+    [glm, { reasoning_effort: 'none' }, undefined, undefined, 512],
+    [glm, { reasoning_effort: 'max' }, undefined, 'max', 512],
+    [glm, { enable_thinking: true }, undefined, undefined, 512],
+    [ds, { reasoning_effort: 'high' }, { thinking: true }, 'high', 512],
+    [ds, { thinking: { type: 'enabled' } }, { thinking: true }, 'low', 512],
+    [qwen, { chat_template_kwargs: { enable_thinking: true, keep: 2 } }, { enable_thinking: true, keep: 2 }, 'low', 512],
+    [qwen, { reasoning_effort: 'high' }, { enable_thinking: true }, 'xhigh', 512],
+    ['DeepSeek-R1-W8A8', {}, undefined, 'low', 512],
+    ['unknown', {}, undefined, undefined, 512],
+  ]) {
+    const { seen } = await run({ model, max_tokens: 16, ...input },
+      [{ type: 'completion', body: completion('ok') }], { fastMode: true });
+    assert.deepEqual(seen[0].chat_template_kwargs, kwargs, model);
+    assert.equal(seen[0].reasoning_effort, effort, model);
+    assert.equal(seen[0].max_tokens, budget, model);
+  }
+});
+
+test('预算宽裕时略过分词，窗口边界、图片余量、工具、Qwen 余量及预算调试走精算', async t => {
+  t.mock.method(console, 'log', () => {});
+  const messages = [{ role: 'user', content: ' red'.repeat(1500) }];
+  const body = { messages, max_tokens: 1000 };
+  const response = { type: 'completion', body: completion('ok') };
+  for (const [overrides, change, expected] of [
+    [{}, {}, 'fits'],
+    [{ debugBudget: true }, {}, 'worker'],
+    [{}, { max_tokens: 262000 }, 'worker'],
+    [{}, { max_tokens: 254000 }, 'worker'],
+    [{}, { messages: [{ role: 'user', content: 'hi' }] }, 'fits'],
+    [{}, { messages: imageMessages(1) }, 'fits'],
+    [{ debugBudget: true }, { messages: imageMessages(1) }, 'worker'],
+    [{}, { max_tokens: 252000, messages: [...messages, ...imageMessages(1)] }, 'fits'],
+    [{}, { max_tokens: 253900, messages: [...messages, ...imageMessages(1)] }, 'worker'],
+    [{}, { max_tokens: 253500, tools }, 'worker'],
+  ]) {
+    const { ctx, seen } = await run({ ...body, ...change }, [response], overrides);
+    assert.equal(ctx.promptCount.mode, expected, JSON.stringify(change).slice(0, 50));
+    assert.equal(seen.length, 1);
+    if (expected === 'fits') assert.equal(seen[0].max_tokens, change.max_tokens ?? body.max_tokens);
+    if (change.max_tokens === 262000) assert.ok(seen[0].max_tokens < 262000);
+  }
+});
+
 test('含图请求成功或失败时默认隐藏预算，调试模式保留分项', async t => {
   const lines = [];
   t.mock.method(console, 'log', (...args) => lines.push(args.join(' ')));

@@ -62,7 +62,7 @@ const OK_FRAMES = [
   JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
 ];
 
-test('按客户端选择路由:三个模型各发各的,不再被改写成单一目标', async t => {
+test('按客户端选择路由，按模型能力转换参数', async t => {
   const mock = await startMockUpstream();
   const port = await freePort();
   process.env.PROXY_UPSTREAM = `http://127.0.0.1:${mock.port}/v1/chat/completions`;
@@ -76,7 +76,11 @@ test('按客户端选择路由:三个模型各发各的,不再被改写成单一
   // 注入一个"已探测完成"的清单,让 /v1/models 与能力查找走真实路径
   // (生产里由启动探测 publish,测试直接给等价结果)
   const modelRegistry = createModelRegistry(config);
+  const { parseModelList } = require('../core/model-discovery');
+  const [glm] = parseModelList('modelList:[{label:"GLM",value:"GLM-5.3-Flash",supportImage:!0,' +
+    'thinkingParam:"null",thinkingField:"reasoning",effortOptions:[]}]');
   modelRegistry.publish([
+    { id: glm.id, ok: true, ms: 95, meta: glm },
     { id: 'DeepSeek-V4.1-Flash', ok: true, ms: 100, meta: config.thinkingFallback['DeepSeek-V4.1-Flash'] },
     { id: 'qwen3.8-27b', ok: true, ms: 130, meta: config.thinkingFallback['qwen3.8-27b'] },
     { id: 'DeepSeek-R1-W8A8', ok: true, ms: 140, meta: config.thinkingFallback['DeepSeek-R1-W8A8'] },
@@ -125,7 +129,7 @@ test('按客户端选择路由:三个模型各发各的,不再被改写成单一
     await t.test('选一个**与 config.MODEL 不同**的模型 → 也原样收到(证明路由不看 config)', async () => {
       // 这条不依赖 config.model 恰好是谁:挑一个肯定不是它的现存模型。
       // 旧行为(恒改写)下这里必然变红
-      const other = ['DeepSeek-V4.1-Flash', 'qwen3.8-27b', 'DeepSeek-R1-W8A8']
+      const other = ['DeepSeek-V4.1-Flash', 'qwen3.8-27b', glm.id]
         .find(m => m !== config.model);
       got = [];
       await chat(other);
@@ -140,6 +144,74 @@ test('按客户端选择路由:三个模型各发各的,不再被改写成单一
       // 逐模型翻译:qwen 的开关字段是 enable_thinking,不是 thinking
       assert.deepStrictEqual(got[0].chat_template_kwargs, { enable_thinking: true },
         'qwen 必须用自己的字段名');
+    });
+
+    await t.test('GLM 三个入口的实际出站请求保留显式档位和指定工具，默认不发开关或档位', async () => {
+      const messages = [{ role: 'user', content: 'hi' }];
+      const fn = { type: 'function', name: 'read_sample' };
+      const cases = [
+        ['chat/completions', { messages }, undefined],
+        ['chat/completions', { messages, reasoning_effort: 'low' }, 'low'],
+        ['chat/completions', { messages, reasoning_effort: 'none', max_tokens: 16 }, undefined],
+        ['messages', { messages, thinking: { type: 'adaptive' }, output_config: { effort: 'max' } }, 'max'],
+        ['messages', { messages, thinking: { type: 'disabled' }, output_config: { effort: 'high' } }, undefined],
+        ['responses', { input: 'hi', reasoning: { effort: 'high' }, tools: [fn], tool_choice: fn }, 'high'],
+      ];
+      for (const [endpoint, body, expected] of cases) {
+        got = [];
+        const response = await fetch(`http://127.0.0.1:${port}/v1/${endpoint}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: glm.id, ...body }),
+        });
+        await response.text();
+        assert.strictEqual(response.status, 200, endpoint);
+        assert.strictEqual(got.length, 1);
+        const [sent] = got;
+        assert.strictEqual(sent.model, glm.id);
+        assert.strictEqual(sent.reasoning_effort, expected, endpoint);
+        for (const key of ['chat_template_kwargs', 'thinking', 'enable_thinking', 'output_config', 'reasoning']) {
+          assert.ok(!(key in sent), `${endpoint} 不应发送 ${key}`);
+        }
+        if (body.max_tokens === 16) assert.strictEqual(sent.max_tokens, 512);
+        if (body.tool_choice) {
+          assert.strictEqual(sent.tools[0].function.name, fn.name);
+          assert.deepStrictEqual(sent.tool_choice, { type: 'function', function: { name: fn.name } });
+        }
+      }
+    });
+
+    await t.test('GLM 保留 Chat 图片，收缩过大的输出预算，不自动选择推理档位', async () => {
+      got = [];
+      const image = { type: 'image_url', image_url: { url: 'https://example.invalid/test.png' } };
+      const messages = [{ role: 'user', content: [{ type: 'text', text: 'describe' }, image] }];
+      const r = await fetch(url, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: glm.id, messages, stream: true, max_completion_tokens: 90000 }),
+      });
+      await r.text();
+      assert.strictEqual(r.status, 200);
+      assert.strictEqual(got.length, 1);
+      assert.deepStrictEqual(got[0].messages, messages);
+      assert.strictEqual(got[0].max_tokens, 65536);
+      assert.ok(!('reasoning_effort' in got[0]));
+      assert.ok(!('chat_template_kwargs' in got[0]));
+    });
+
+    await t.test('Messages 和 Responses 的关闭意图仍使用模型各自的开关', async () => {
+      for (const [endpoint, body, key] of [
+        ['messages', { model: 'qwen3.8-27b', thinking: { type: 'disabled' },
+          messages: [{ role: 'user', content: 'hi' }] }, 'enable_thinking'],
+        ['responses', { model: 'DeepSeek-V4.1-Flash', reasoning: { effort: 'none' }, input: 'hi' }, 'thinking'],
+      ]) {
+        got = [];
+        const response = await fetch(`http://127.0.0.1:${port}/v1/${endpoint}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        });
+        await response.text();
+        assert.strictEqual(response.status, 200);
+        assert.deepStrictEqual(got[0].chat_template_kwargs, { [key]: false });
+        assert.ok(!('reasoning_effort' in got[0]));
+      }
     });
 
     await t.test('客户端写 R1 → 上游收到 R1,且不发思考开关(该模型不可开关)', async () => {
@@ -258,7 +330,11 @@ test('按客户端选择路由:三个模型各发各的,不再被改写成单一
       assert.strictEqual(byId['qwen3.8-27b'].max_output_tokens, 262000);
       assert.strictEqual(byId['DeepSeek-R1-W8A8'].context_window, 163840);
       assert.strictEqual(byId['DeepSeek-R1-W8A8'].max_output_tokens, 163840);
-      // 三者窗口不该全都相同(那就是旧的单一值行为)
+      assert.strictEqual(byId[glm.id].supports_vision, true);
+      assert.strictEqual(byId[glm.id].reasoning.thinking_param, null);
+      assert.deepStrictEqual(byId[glm.id].reasoning.effort_options, ['low', 'high', 'max']);
+      assert.strictEqual(byId[glm.id].context_window, 131072);
+      assert.strictEqual(byId[glm.id].max_output_tokens, 65536);
       const wins = new Set(j.data.map(m => m.context_window));
       assert.ok(wins.size > 1, '不同模型的窗口应各不相同,实际:' + [...wins].join(','));
     });

@@ -236,6 +236,16 @@ test('parseModelList:解析真实 bundle 片段(含能力标注)', () => {
   assert.deepStrictEqual(r1.effortOptions, ['low', 'medium', 'high']);
 });
 
+test('parseModelList: GLM 的带引号 null 表示没有布尔开关，缺失字段仍可回退', () => {
+  const [glm, other] = parseModelList('modelList:[{label:"GLM",value:"GLM-5.3-Flash",' +
+    'supportImage:!0,thinkingParam:"null",thinkingField:"reasoning",effortOptions:[]},' +
+    '{label:"null",value:"other"}]');
+  assert.strictEqual(glm.thinkingParam, null);
+  assert.deepStrictEqual(glm.effortOptions, []);
+  assert.strictEqual(other.thinkingParam, undefined);
+  assert.strictEqual(other.label, 'null');
+});
+
 test('parseModelList:畸形/缺失输入返回 null(不抛,由调用方降级)', () => {
   for (const bad of [null, undefined, '', 'no list here', '{modelList:[}', '{modelList:[]}']) {
     assert.strictEqual(parseModelList(bad), null, JSON.stringify(bad));

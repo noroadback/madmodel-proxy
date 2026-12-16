@@ -498,6 +498,25 @@ test('工具参数仅孤立左花括号时的有限透明重生成 HTTP 回归',
     assertOriginalPayloads(h, 1);
   });
 
+  for (const toolStreamMode of ['incremental', 'buffered']) {
+    await t.test(toolStreamMode + '：非空正文立即释放首段，出现孤立参数后不再重试', async t => {
+      const h = await harness(t, { toolStreamMode }), opened = deferred();
+      h.set((_req, res) => { openSse(res); opened.resolve(res); });
+      const client = h.open(), res = await deadline(opened.promise);
+      writeSse(res, chunk({ role: 'assistant' }));
+      writeSse(res, chunk({ reasoning_content: FIRST_REASONING }));
+      writeSse(res, chunk({ content: ' 已有正文' }));
+      await client.waitFor(value => value.text.includes('已有正文'), '正文仍被首段窗口扣留', 210);
+      assert.ok(client.text.indexOf(FIRST_REASONING) < client.text.indexOf('已有正文'));
+      assert.equal(modelFrames(client).length, 3);
+      writeSse(res, toolChunk('{', true, 'tool_calls', FIRST_USAGE));
+      endSse(res);
+      await deadline(client.done);
+      assertFailure(client);
+      assertOriginalPayloads(h, 1);
+    });
+  }
+
   await t.test('250ms 从首帧起算，等待新帧期间主动释放，后续孤立 { 不再重试', async t => {
     const h = await harness(t), opened = deferred();
     h.set((_req, res) => { openSse(res); opened.resolve(res); });
@@ -566,8 +585,8 @@ test('工具参数仅孤立左花括号时的有限透明重生成 HTTP 回归',
           writeSse(res, chunk({ content: 'ok' }, 'stop', GOOD_USAGE));
           return endSse(res);
         }
-        // 正文也属于前缀小窗口；先提供终态，DONE 稍后独立到达。
-        writeSse(res, chunk({ content: '等待交付' }, 'stop', GOOD_USAGE));
+        // 思考仍需等定时冲刷，先提供终态，DONE 稍后独立到达。
+        writeSse(res, chunk({ reasoning_content: '等待交付' }, 'stop', GOOD_USAGE));
         opened.resolve(res);
       });
       const client = h.open(), res = await deadline(opened.promise);

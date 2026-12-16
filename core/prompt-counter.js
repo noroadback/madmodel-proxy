@@ -1,9 +1,9 @@
-// 小请求有界同步计数；大请求在一个有界 worker 中计数，不阻塞其他流。
+// 先判断本地预算是否充足。只有需要完整计数时才启动分词线程。
 'use strict';
 const path = require('path');
 const { Worker } = require('worker_threads');
 const { performance } = require('perf_hooks');
-const { getTokenizer, preparePrompt } = require('./tokenizer');
+const { preparePrompt } = require('./tokenizer');
 const unavailable = (reason, started) => ({ exact: false, reason, elapsedMs: performance.now() - started });
 class PromptCounter {
   constructor({ timeoutMs = 2000, queueTimeoutMs = 5000, maxQueuedChars = 16 * 1024 * 1024, maxQueue = 8,
@@ -12,14 +12,19 @@ class PromptCounter {
     this.queue = []; this.chars = 0; this.worker = null; this.active = null;
     this.closing = null; this.closed = false; this.serial = 0;
   }
-  count(payload, { signal } = {}) {
+  count(payload, { signal, fitsBudget } = {}) {
     const started = performance.now();
     if (this.closed || signal?.aborted) return Promise.resolve(unavailable('cancelled', started));
     const work = preparePrompt(payload, { maxChars: 8 * 1024 * 1024, maxParts: 10000 });
     if (!work) return Promise.resolve(unavailable('text-limit', started));
-    if (work.chars <= 4096 && work.parts.length <= 128) {
-      const tokens = getTokenizer().countPromptTokens(payload);
-      return Promise.resolve({ exact: true, tokens, mode: 'inline', elapsedMs: performance.now() - started, queueMs: 0 });
+    // byte-level BPE 每个字节至多产生一个 token。只用上界证明无需调整预算，
+    // 绝不以它收缩输出、拒绝请求或报告实际用量。
+    if (fitsBudget) {
+      // 每个 UTF-16 码元至多占 3 个 UTF-8 字节。余量足够时无需再扫描文本。
+      if (fitsBudget(work.overhead + 3 * work.chars, work.hasImage) ||
+          fitsBudget(work.parts.reduce((n, text) => n + Buffer.byteLength(text), work.overhead), work.hasImage)) {
+        return Promise.resolve({ exact: false, mode: 'fits', elapsedMs: performance.now() - started, queueMs: 0 });
+      }
     }
     if (this.queue.length >= this.maxQueue || this.chars + work.chars > this.maxQueuedChars) {
       return Promise.resolve(unavailable('queue-limit', started));

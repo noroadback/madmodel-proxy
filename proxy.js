@@ -8,7 +8,6 @@ catch (error) { console.error(error.message); process.exit(1); }
 const { createUpstreamClient } = require('./core/upstream-client');
 const { createProxyService } = require('./core/proxy-service');
 const { createHttpServer, createTokenCache, createTokenState } = require('./adapters/http-server');
-const { getTokenizer } = require('./core/tokenizer');
 const { discoverModels, parseModelList, formatModelTable, describeProbeFailure, createDiscoveryRunner } = require('./core/model-discovery');
 const { createModelRegistry } = require('./core/model-registry');
 const paths = require('./platform/paths');
@@ -60,10 +59,6 @@ const service = createProxyService({
 });
 
 const httpServer = createHttpServer({ config, service, getToken, modelRegistry });
-
-// 预检门用本地分词器估算 token:7.8MB 词表一次性解析(约 300ms)落在
-// 启动期,首个请求不再付这笔
-getTokenizer();
 
 process.on('unhandledRejection', e => {
   // 长驻进程:记日志不退出,单次请求的异常不应拖垮整个代理。

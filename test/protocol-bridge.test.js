@@ -106,6 +106,40 @@ test('toChatPayload: Responses function_call / function_call_output', () => {
   assert.strictEqual(p.tools[0].function.name, 'Bash');
 });
 
+test('Messages 只转换思考意图与档位，禁用优先，不传预算或私有对象', () => {
+  for (const type of ['enabled', 'adaptive', 'disabled']) {
+    const p = toChatPayload({ thinking: { type, budget_tokens: 1024 },
+      output_config: { effort: 'high', format: {} } }, 'anthropic', MODEL);
+    assert.strictEqual(p.enable_thinking, type !== 'disabled');
+    assert.strictEqual(p.reasoning_effort, type === 'disabled' ? undefined : 'high');
+    for (const k of ['thinking', 'budget_tokens', 'output_config']) assert.ok(!(k in p));
+  }
+  const p = toChatPayload({ output_config: { effort: 'max' } }, 'anthropic', MODEL);
+  assert.strictEqual(p.reasoning_effort, 'max');
+  assert.ok(!('enable_thinking' in p));
+});
+
+test('Responses 只转换 reasoning.effort，忽略摘要与非法形态', () => {
+  for (const effort of ['low', 'high', 'none']) {
+    const p = toChatPayload({ reasoning: { effort, summary: 'auto' } }, 'responses', MODEL);
+    assert.strictEqual(p.reasoning_effort, effort);
+    assert.ok(!('reasoning' in p));
+  }
+  for (const effort of [42, {}, true, null, '   ']) {
+    const p = toChatPayload({ reasoning: { effort } }, 'responses', MODEL);
+    assert.ok(!('reasoning_effort' in p));
+  }
+});
+
+test('Responses 工具选择支持三种字符串和具名函数，忽略未支持的类型', () => {
+  const convert = tc => toChatPayload({ tool_choice: tc }, 'responses', MODEL).tool_choice;
+  for (const tc of ['none', 'auto', 'required']) assert.strictEqual(convert(tc), tc);
+  assert.deepStrictEqual(convert({ type: 'function', name: 'read_sample' }),
+    { type: 'function', function: { name: 'read_sample' } });
+  for (const tc of [null, 'any', { type: 'web_search' }, { type: 'function', name: ' ' },
+    { type: 'function', name: 1 }]) assert.strictEqual(convert(tc), undefined);
+});
+
 test('toChatPayload: 缺 model 时回落到代理默认模型，不透传 thinking 等私有字段', () => {
   const p = toChatPayload({ messages: [], thinking: { type: 'enabled' } }, 'anthropic', MODEL);
   assert.strictEqual(p.model, MODEL);
