@@ -1,16 +1,12 @@
 // test/model-registry.test.js — 已发现模型清单的运行时可变存放点。
-//
-// 关键不变式(见 core/model-registry.js 文件头):清单只影响"对外可见",
-// 不影响"请求发往哪个模型"——请求注入始终用 config.model。故本测试只钉
-// 清单的可见性语义(回退/发布/降级),路由不变式由 http-server 与
-// proxy-service 的既有测试覆盖
+// 清单决定可见性与模型能力，路由仍使用客户端选择的模型。
 'use strict';
 require('../scripts/isolated-env').isolate();
 
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { createModelRegistry } = require('../core/model-registry');
+const { createModelRegistry, getModelMeta } = require('../core/model-registry');
 
 const CFG = { model: 'Target-Model' };
 
@@ -100,6 +96,24 @@ test('available:全不可用且目标模型不在清单里 → 退回清单首�
   const av = reg.available();
   assert.strictEqual(av.length, 1);
   assert.strictEqual(av[0].id, 'X');
+});
+
+test('GLM 空档位表回退到实测列表，显式非空表和其他模型的空表优先', () => {
+  const config = require('../config');
+  const registry = createModelRegistry(config);
+  const glm = 'GLM-5.3-Flash';
+  const qwen = 'qwen3.8-27b';
+  const fallback = getModelMeta(config, registry, glm);
+  assert.strictEqual(fallback.supportImage, true);
+  assert.strictEqual(fallback.thinkingParam, null);
+  assert.deepStrictEqual(fallback.effortOptions, ['low', 'high', 'max']);
+  registry.publish([glm, qwen].map(id => ({ id, ok: true, meta: { effortOptions: [] } })));
+  assert.deepStrictEqual(getModelMeta(config, registry, glm).effortOptions, fallback.effortOptions);
+  assert.deepStrictEqual(getModelMeta(config, registry, qwen).effortOptions, []);
+  assert.deepStrictEqual(registry.snapshot()[0].meta.effortOptions, []);
+  registry.publish([{ id: glm, ok: true, meta: { effortOptions: ['low'], supportImage: false } }]);
+  assert.deepStrictEqual(getModelMeta(config, registry, glm).effortOptions, ['low']);
+  assert.strictEqual(getModelMeta(config, registry, glm).supportImage, false);
 });
 
 test('深冻结:meta 也不可改(浅冻结会留下改能力标注的缝)', () => {

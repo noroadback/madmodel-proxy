@@ -2,6 +2,7 @@
 
 // Retry a new generation; never infer the missing fields or patch the JSON.
 const emptyPrefix = value => typeof value === 'string' && /^[\x20\t\r\n]*\{[\x20\t\r\n]*$/.test(value);
+const PRELUDE_FIELDS = new Set(['role', 'content', 'reasoning', 'reasoning_content', 'reasoning_text', 'thinking', 'tool_calls']);
 const onlyPrefix = value => typeof value === 'string' && /^[\x20\t\r\n]*(?:\{[\x20\t\r\n]*)?$/.test(value);
 const hasRealToolArguments = frame => {
   const calls = frame?.choices?.[0]?.delta?.tool_calls;
@@ -27,8 +28,8 @@ function canRetryToolPrefix(calls, tools, finish) {
   return incomplete;
 }
 
-// Hold only the first, small response window. Real tool argument characters
-// release it immediately; the timer also releases it while upstream is silent.
+// Deliver visible text and real tool arguments immediately. A timer releases
+// held frames even if the upstream stops sending new data.
 // Every write, including timer writes, uses the same queue to preserve order.
 function createToolPrelude({ write, signal, onError, delayMs = 250, maxBytes = 8192, maxFrames = 32 }) {
   let holding = true, stopped = false, timer = null, bytes = 0, pending = [];
@@ -69,10 +70,14 @@ function createToolPrelude({ write, signal, onError, delayMs = 250, maxBytes = 8
       if (stopped || signal?.aborted) return Promise.resolve();
       if (!holding) return enqueue([frame]);
       pending.push(frame);
-      bytes += Buffer.byteLength(JSON.stringify(frame)) + 8;
       const delta = frame?.choices?.[0]?.delta || {};
-      const known = new Set(['role', 'content', 'reasoning', 'reasoning_content', 'reasoning_text', 'thinking', 'tool_calls']);
-      if (hasRealToolArguments(frame) || Object.keys(delta).some(key => !known.has(key)) || bytes >= maxBytes || pending.length >= maxFrames) return flush();
+      // 正文一旦开始，立即按原顺序交付，避免工具声明给普通回答增加 250ms 等待。
+      // 思考、空白和孤立的工具参数前缀仍留在重试窗口内。
+      const hasText = typeof delta.content === 'string' && /\S/.test(delta.content);
+      if (hasText || hasRealToolArguments(frame) || Object.keys(delta).some(key => !PRELUDE_FIELDS.has(key)) ||
+          pending.length >= maxFrames) return flush();
+      bytes += Buffer.byteLength(JSON.stringify(frame)) + 8;
+      if (bytes >= maxBytes) return flush();
       if (!timer) timer = setTimeout(() => { flush().catch(() => {}); }, delayMs);
       return Promise.resolve();
     },

@@ -36,8 +36,7 @@ function asString(v) {
 }
 
 // 把各种 content 形态(字符串 / text block / input_text / output_text)摊平成文本。
-// 图片等非文本块丢弃：上游 chat 端点只接收文本，Claude Code 的图片能力
-// 由上游模型自身决定，这里不做伪支持。
+// 桥接只映射文本块。图片输入请通过 Chat Completions 发给支持视觉的模型。
 function textOf(content) {
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
@@ -192,30 +191,43 @@ function chatTools(tools, protocol) {
 }
 
 function toChatPayload(body, protocol, defaultModel) {
-  const messages = protocol === 'anthropic'
-    ? messagesFromAnthropic(body) : messagesFromResponses(body);
+  const anthropic = protocol === 'anthropic';
+  const messages = anthropic ? messagesFromAnthropic(body) : messagesFromResponses(body);
   const payload = {
     model: asString(body.model) || asString(defaultModel),
     messages,
     stream: body.stream === true,
   };
-  const maxTokens = protocol === 'anthropic' ? body.max_tokens : body.max_output_tokens;
+  const maxTokens = anthropic ? body.max_tokens : body.max_output_tokens;
   if (Number.isFinite(maxTokens) && maxTokens > 0) payload.max_tokens = maxTokens;
   if (Number.isFinite(body.temperature)) payload.temperature = body.temperature;
   if (Number.isFinite(body.top_p)) payload.top_p = body.top_p;
   const tools = chatTools(body.tools, protocol);
   if (tools) payload.tools = tools;
-  if (protocol === 'anthropic') {
+  // 仅提取意图，具体开关和档位由业务层按选中的模型归一化。
+  const thinkingType = anthropic ? body.thinking?.type : undefined;
+  const disabled = thinkingType === 'disabled';
+  if (disabled || thinkingType === 'enabled' || thinkingType === 'adaptive') {
+    payload.enable_thinking = !disabled;
+  }
+  const effort = anthropic ? body.output_config?.effort : body.reasoning?.effort;
+  if (!disabled && typeof effort === 'string' && effort.trim()) payload.reasoning_effort = effort.trim();
+
+  const tc = body.tool_choice;
+  if (anthropic) {
     if (Array.isArray(body.stop_sequences) && body.stop_sequences.length) {
       payload.stop = body.stop_sequences.filter(s => typeof s === 'string');
     }
-    const tc = body.tool_choice;
     if (tc && typeof tc === 'object') {
       if (tc.type === 'any') payload.tool_choice = 'required';
       else if (tc.type === 'tool' && tc.name) {
         payload.tool_choice = { type: 'function', function: { name: tc.name } };
       } else if (tc.type === 'none') payload.tool_choice = 'none';
     }
+  } else if (['auto', 'required', 'none'].includes(tc)) {
+    payload.tool_choice = tc;
+  } else if (tc?.type === 'function' && typeof tc.name === 'string' && tc.name.trim()) {
+    payload.tool_choice = { type: 'function', function: { name: tc.name } };
   }
   return payload;
 }
@@ -521,7 +533,7 @@ function createResponsesStream(req) {
 // ---------------------------- ctx 适配层 ----------------------------
 // 继承原 ctx 的原型：未覆盖的字段/方法(req/res/size/abortController/log 等)
 // 全部透传；业务层看到的仍是一个"普通 ctx"。
-function wrapContext(ctx, protocol, original, chatRawBody) {
+function wrapContext(ctx, protocol, original, rawBody = ctx.rawBody) {
   const translator = protocol === 'anthropic'
     ? createAnthropicStream(original) : createResponsesStream(original);
   let started = false;
@@ -557,8 +569,8 @@ function wrapContext(ctx, protocol, original, chatRawBody) {
     return s ? Promise.all([s, p]).then(() => {}) : p;
   }
 
-  wrapped.rawBody = chatRawBody;
-  wrapped.size = chatRawBody.length;
+  wrapped.rawBody = rawBody;
+  wrapped.size = rawBody.length;
   wrapped.ensureSseHeaders = () => begin();
   wrapped.setThinkingFields = fields => {
     thinkingFields = fields;

@@ -8,7 +8,6 @@ const config = require('../config');
 const { createHttpServer } = require('../adapters/http-server');
 const { createUpstreamClient } = require('../core/upstream-client');
 const { createProxyService } = require('../core/proxy-service');
-const { getTokenizer } = require('../core/tokenizer');
 
 const SETTINGS = [
   ['PROXY_BODY_LIMIT_MB', 'bodyLimit', 64 * 1048576],
@@ -75,10 +74,10 @@ async function within(promise, ms = 5000) {
   } finally { clearTimeout(timer); }
 }
 
-function openUpload(port, headers) {
+function openUpload(port, headers, path = '/v1/chat/completions') {
   let req;
   const result = new Promise((resolve, reject) => {
-    req = http.request({ host: '127.0.0.1', port, path: '/v1/chat/completions',
+    req = http.request({ host: '127.0.0.1', port, path,
       method: 'POST', agent: false, headers: { Host: 'localhost', 'Content-Type': 'application/json',
         ...headers } }, res => {
       let text = '';
@@ -139,6 +138,66 @@ async function bodyServer(t, handleRequest, overrides = {}) {
   await listen(server);
   return server;
 }
+
+test('Messages 和 Responses 直接交付已解析对象，保留原始上传字节及客户端推理偏好', async t => {
+  t.mock.method(console, 'log', () => {});
+  const cfg = { ...config, fastMode: true, port: 0 };
+  const contexts = [], forwarded = [];
+  const service = createProxyService({ config: cfg, tokenState: () => ({ token: 'synthetic' }),
+    upstreamClient: { async request({ payload }) {
+      forwarded.push(payload);
+      return { type: 'completion', body: { object: 'chat.completion', model: payload.model,
+        choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] } };
+    } } });
+  const { server } = createHttpServer({ config: cfg, getToken: () => null,
+    service: { logReq() {}, handleRequest(ctx) { contexts.push(ctx); return service.handleRequest(ctx); } } });
+  await listen(server);
+  t.after(() => close(server));
+  const text = '测试'.repeat(3200);
+  for (const [route, body, effort] of [
+    ['messages', { messages: [{ role: 'user', content: text }], thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' } }, 'high'],
+    ['responses', { input: text, reasoning: { effort: 'max' } }, 'max'],
+    ['responses', { input: text }, 'low'],
+  ]) {
+    const raw = Buffer.from(JSON.stringify({ model: 'GLM-5.3-Flash', ...body }));
+    const { req, result } = openUpload(server.address().port, { 'Content-Length': raw.length }, '/v1/' + route);
+    req.end(raw);
+    const response = await within(result);
+    assert.equal(response.status, 200);
+    assert.equal(response.body.type || response.body.object, route === 'messages' ? 'message' : 'response');
+    const ctx = contexts.at(-1), payload = forwarded.at(-1);
+    assert.deepEqual(ctx.rawBody, raw);
+    assert.equal(ctx.size, raw.length);
+    assert.equal(ctx.chatPayload, payload);
+    assert.equal(payload.messages[0].content, text);
+    assert.equal(payload.reasoning_effort, effort);
+    assert.equal(ctx.promptCount.mode, 'fits');
+  }
+});
+
+test('协议转换在解析前限制原始字节，非法 UTF-8、非对象及 JSON 错误按协议返回', async t => {
+  let calls = 0;
+  const server = await bodyServer(t, ctx => { calls++; ctx.sendJson(200, {}); });
+  for (const route of ['messages', 'responses']) {
+    for (const [raw, code, message] of [
+      [Buffer.alloc(65, 32), 413, /上限/],
+      [Buffer.concat([Buffer.from('{"x":"'), Buffer.of(255), Buffer.from('"}')]), 400, /UTF-8/],
+      [Buffer.from('[]'), 400, /JSON 对象/],
+      [Buffer.from('{"x":private-text}'), 400, /合法 JSON/],
+    ]) {
+      const { req, result } = openUpload(server.address().port, { 'Content-Length': raw.length }, '/v1/' + route);
+      req.end(raw);
+      const response = await within(result);
+      assert.equal(response.status, code);
+      assert.match(response.body.error.message, message);
+      assert.doesNotMatch(JSON.stringify(response.body), /private-text/);
+      if (route === 'messages') assert.equal(response.body.type, 'error');
+      else assert.equal(response.body.type, undefined);
+    }
+  }
+  assert.equal(calls, 0);
+});
 
 test('HTTP 内部异常不泄露凭据或路径，故障后容量额度可重用', async t => {
   const logs = [];
@@ -315,8 +374,8 @@ test('并发已满时不解析 JSON、不分词；释放后正常请求可继续
   const finish = deferred();
   let count = 0, calls = 0;
   t.mock.method(console, 'log', () => {});
-  t.mock.method(getTokenizer(), 'countPromptTokens', () => { count++; return 4; });
   const service = createProxyService({ config: { ...config, inflightHardLimit: 1 }, tokenState: testAuth,
+    countPrompt() { count++; return { exact: true, tokens: 4 }; },
     upstreamClient: { async request() { calls++; await finish.promise; return testCompletion; } } });
   const first = service.handleRequest(serviceContext());
   try {
@@ -336,28 +395,26 @@ test('解析、预算及异常出口归还并发槽', async t => {
   t.mock.method(console, 'log', () => {});
   for (const failure of ['json', 'budget', 'tokenizer', 'upstream']) {
     let failing = true;
-    const mock = t.mock.method(getTokenizer(), 'countPromptTokens', () => {
-      if (failing && failure === 'tokenizer') throw new Error('synthetic tokenizer');
-      return failing && failure === 'budget' ? 2000000 : 4;
-    });
     const service = createProxyService({ config: { ...config, inflightHardLimit: 1 }, tokenState: testAuth,
+      countPrompt() {
+        if (failing && failure === 'tokenizer') throw new Error('synthetic tokenizer');
+        return { exact: true, tokens: failing && failure === 'budget' ? 2000000 : 4 };
+      },
       upstreamClient: { async request() {
         if (failing && failure === 'upstream') throw new Error('synthetic upstream');
         return testCompletion;
       } } });
-    try {
-      const bad = serviceContext(failure === 'json' ? Buffer.from('{') : undefined);
-      if (['tokenizer', 'upstream'].includes(failure)) {
-        await assert.rejects(service.handleRequest(bad), /synthetic/);
-      } else {
-        await service.handleRequest(bad);
-        assert.equal(bad.out.status, failure === 'json' ? 400 : 413);
-      }
-      failing = false;
-      const good = serviceContext();
-      await service.handleRequest(good);
-      assert.equal(good.out.status, 200, failure);
-    } finally { mock.mock.restore(); }
+    const bad = serviceContext(failure === 'json' ? Buffer.from('{') : undefined);
+    if (['tokenizer', 'upstream'].includes(failure)) {
+      await assert.rejects(service.handleRequest(bad), /synthetic/);
+    } else {
+      await service.handleRequest(bad);
+      assert.equal(bad.out.status, failure === 'json' ? 400 : 413);
+    }
+    failing = false;
+    const good = serviceContext();
+    await service.handleRequest(good);
+    assert.equal(good.out.status, 200, failure);
   }
 });
 

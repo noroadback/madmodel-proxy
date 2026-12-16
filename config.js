@@ -69,28 +69,36 @@ const DEFAULT_LIMITS = Object.freeze({ contextWindow: 131072, maxOutputTokens: 6
 const MODEL_PROFILES = {
   'DeepSeek-V4.1-Flash': {
     limits: { contextWindow: 1048576, maxOutputTokens: 1048576 },
-    thinking: { thinkingParam: 'thinking', thinkingField: 'reasoning_content', effortOptions: ['low', 'high', 'max'] },
+    meta: { fastEffort: 'none', thinkingParam: 'thinking', thinkingField: 'reasoning_content', effortOptions: ['low', 'high', 'max'] },
   },
   'qwen3.8-27b': {
     limits: { contextWindow: 262144, maxOutputTokens: 262000, promptTokenMarginRatio: 0.2 },
-    thinking: { thinkingParam: 'enable_thinking', thinkingField: 'reasoning', effortOptions: ['low', 'medium', 'xhigh'] },
+    meta: { fastEffort: 'none', thinkingParam: 'enable_thinking', thinkingField: 'reasoning', effortOptions: ['low', 'medium', 'xhigh'] },
+  },
+  'GLM-5.3-Flash': {
+    limits: DEFAULT_LIMITS,
+    // 2026-12-15 直连接受这三个档位；没有已验证的布尔开关或档位语义。
+    meta: {
+      supportImage: true, fastEffort: 'low', thinkingParam: null, thinkingField: 'reasoning_content',
+      effortOptions: ['low', 'high', 'max'], explicitEffortOnly: true,
+    },
   },
   'DeepSeek-R1-W8A8': {
     // 2026-10-17 报错确认共享窗口；输出预算还需扣除输入与模板余量。
     limits: { contextWindow: 163840, maxOutputTokens: 163840 },
-    thinking: { thinkingParam: null, thinkingField: 'content', effortOptions: ['low', 'medium', 'high'] },
+    meta: { thinkingParam: null, thinkingField: 'content', effortOptions: ['low', 'medium', 'high'] },
   },
 };
 for (const profile of Object.values(MODEL_PROFILES)) {
   Object.freeze(profile.limits);
-  Object.freeze(profile.thinking.effortOptions);
-  Object.freeze(profile.thinking);
+  Object.freeze(profile.meta.effortOptions);
+  Object.freeze(profile.meta);
   Object.freeze(profile);
 }
 Object.freeze(MODEL_PROFILES);
 const profileFor = model => Object.hasOwn(MODEL_PROFILES, model) ? MODEL_PROFILES[model] : null;
-const THINKING_FALLBACK = Object.freeze(Object.fromEntries(
-  Object.entries(MODEL_PROFILES).map(([id, profile]) => [id, profile.thinking])
+const MODEL_META_FALLBACK = Object.freeze(Object.fromEntries(
+  Object.entries(MODEL_PROFILES).map(([id, profile]) => [id, profile.meta])
 ));
 
 module.exports = Object.freeze({
@@ -100,9 +108,11 @@ module.exports = Object.freeze({
   apiKeys: API_KEYS,
   model: MODEL,
   toolStripRules,
+  // 只为没有指定推理偏好的请求提供快速默认值。
+  fastMode: process.env.PROXY_FAST_MODE === '1',
   models: Object.freeze([MODEL]),
-  // 探测缺失时的思考能力兜底。
-  thinkingFallback: THINKING_FALLBACK,
+  // 探测缺失时回退到模型的思考与图片能力，保留原有配置名。
+  thinkingFallback: MODEL_META_FALLBACK,
   limitsFor(model) {
     return profileFor(model)?.limits || DEFAULT_LIMITS;
   },

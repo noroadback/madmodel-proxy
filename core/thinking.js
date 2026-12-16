@@ -106,21 +106,16 @@ function applyThinking(payload, meta) {
     }
   }
 
-  const hasMeta = !!(meta && typeof meta === 'object');
-  const param = hasMeta && typeof meta.thinkingParam === 'string' ? meta.thinkingParam : null;
-  const opts = hasMeta && Array.isArray(meta.effortOptions) ? meta.effortOptions : [];
-
-  if (hasMeta && meta.thinkingParam === null) {
+  const param = meta?.thinkingParam;
+  if (param === null) {
     pruneThinkingKeys(payload, null);
-    const wanted = rawEffort == null ? opts[0] : nearestEffort(rawEffort, opts);
-    if (wanted) {
-      payload.reasoning_effort = wanted;
-      applied.push(`reasoning_effort=${wanted}`);
-    }
-    return applied;
-  }
-
-  if (!param) {
+  } else if (typeof param === 'string' && param) {
+    const on = intent !== false;
+    payload.chat_template_kwargs = mergeKwargs(payload.chat_template_kwargs, { [param]: on });
+    pruneThinkingKeys(payload, param);
+    applied.push(`${param}=${on}`);
+    if (!on) return applied;
+  } else {
     pruneThinkingKeys(payload, null);
     if (intent === false) {
       payload.chat_template_kwargs = mergeKwargs(payload.chat_template_kwargs, { thinking: false });
@@ -129,26 +124,29 @@ function applyThinking(payload, meta) {
     return applied;
   }
 
-  const on = intent !== false;
-
-  payload.chat_template_kwargs = mergeKwargs(payload.chat_template_kwargs, { [param]: on });
-  pruneThinkingKeys(payload, param);
-  applied.push(`${param}=${on}`);
-
-  if (on && opts.length) {
-    const wanted = rawEffort == null ? opts[0] : nearestEffort(rawEffort, opts);
-    if (wanted) {
-      payload.reasoning_effort = wanted;
-      applied.push(`reasoning_effort=${wanted}`);
-    }
+  const wanted = selectEffort(meta, rawEffort, intent);
+  if (wanted) {
+    payload.reasoning_effort = wanted;
+    applied.push(`reasoning_effort=${wanted}`);
   }
   return applied;
 }
 
+function selectEffort(meta, rawEffort, intent) {
+  const opts = Array.isArray(meta.effortOptions) ? meta.effortOptions : [];
+  if (!meta.explicitEffortOnly) return rawEffort == null ? opts[0] : nearestEffort(rawEffort, opts);
+  // GLM 未给档位时保留上游默认值。未验证的档位不做近似映射。
+  if (intent === false || !rawEffort) return null;
+  const value = rawEffort.trim().toLowerCase();
+  return value !== 'none' && opts.includes(value) ? value : null;
+}
+
 // content 始终保留为正文，即便某模型将思考包含在正文中。
-const REASONING_FIELDS = ['reasoning_content', 'reasoning'];
+const REASONING_FIELDS = Object.freeze(['reasoning_content', 'reasoning']);
 
 function reasoningFieldsFor(fields) {
+  // 常用方言的字段和优先级相同，不必逐帧构建 Set 和数组。
+  if (!fields || fields === 'content' || REASONING_FIELDS.includes(fields)) return REASONING_FIELDS;
   const list = typeof fields === 'string' ? [fields] : (Array.isArray(fields) ? fields : []);
   if (!list.length) return REASONING_FIELDS;
   const seen = new Set();

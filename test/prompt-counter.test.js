@@ -32,6 +32,41 @@ test('worker 与同步分词在文本、思考、工具历史和图片混合输�
   }
 });
 
+test('短请求预算充足时不启动 worker，边界请求在 worker 中计数', async t => {
+  const c = counter(t, { timeoutMs: 20000 });
+  const input = payload('Reply only OK.');
+  const checks = [];
+  const result = await c.count(input, { fitsBudget: upper => { checks.push(upper); return true; } });
+  assert.deepEqual(checks, [4 + 3 * 'Reply only OK.'.length]);
+  assert.equal(result.mode, 'fits');
+  assert.equal(result.tokens, undefined);
+  assert.equal(c.worker, null);
+  const boundary = await c.count(input, { fitsBudget: () => false });
+  assert.equal(boundary.mode, 'worker');
+  assert.equal(boundary.tokens, getTokenizer().countPromptTokens(input));
+});
+
+test('大输入仅在字节上界足够时避开分词队列，计入模板、汉字、工具与历史思考', async t => {
+  const c = counter(t, { timeoutMs: 20000 });
+  const body = { messages: [...large.messages,
+    { role: 'assistant', content: '中文', reasoning_content: '推理', tool_calls: [
+      { function: { name: 'read', arguments: '{"a":2}' } }] },
+    { role: 'tool', content: 'done' }], tools: [{ type: 'function', function: { name: 'read' } }] };
+  const work = preparePrompt(body);
+  const bound = work.parts.reduce((n, part) => n + Buffer.byteLength(part), work.overhead);
+  const observed = [];
+  const skipped = await c.count(body, { fitsBudget: upper => { observed.push(upper); return upper <= bound; } });
+  assert.deepEqual(observed, [work.overhead + 3 * work.chars, bound]);
+  assert.equal(skipped.mode, 'fits');
+  assert.equal(skipped.exact, false);
+  assert.equal(skipped.tokens, undefined);
+  assert.equal(c.worker, null);
+  const full = await c.count(body, { fitsBudget: () => false });
+  assert.equal(full.mode, 'worker');
+  assert.equal(full.tokens, getTokenizer().countPromptTokens(body));
+  assert.ok(full.tokens <= bound);
+});
+
 test('巨型连续片段有界失败；事件循环继续响应，后续任务可恢复', async t => {
   const c = counter(t, { timeoutMs: 20000 });
   let ticks = 0;
@@ -64,6 +99,7 @@ test('活动任务和排队任务取消；队列数量及字符额度可重用',
   const first = c.count(large, { signal: a.signal });
   const second = c.count(large, { signal: b.signal });
   assert.equal((await c.count(large)).reason, 'queue-limit');
+  assert.equal((await c.count(payload('hi'), { fitsBudget: () => true })).mode, 'fits', '普通请求跳过已满的分词队列');
   b.abort();
   assert.equal((await second).reason, 'cancelled');
   a.abort();

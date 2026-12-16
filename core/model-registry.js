@@ -33,7 +33,12 @@ function getModelMeta(config, registry, model) {
   let remote;
   try { remote = registry?.snapshot().find(m => m.id === model)?.meta; } catch { /* 使用本地回退 */ }
   if (!base && !remote) return null;
-  return { ...base, ...Object.fromEntries(Object.entries(remote || {}).filter(([, value]) => value !== undefined)) };
+  const effective = { ...base, ...Object.fromEntries(Object.entries(remote || {}).filter(([, value]) => value !== undefined)) };
+  // GLM 的空表不列出可接受的显式档位；保留本地实测列表。
+  if (base?.explicitEffortOnly && Array.isArray(remote?.effortOptions) && remote.effortOptions.length === 0) {
+    effective.effortOptions = base.effortOptions;
+  }
+  return effective;
 }
 
 module.exports = { createModelRegistry, getModelMeta };

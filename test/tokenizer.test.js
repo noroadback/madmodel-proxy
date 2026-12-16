@@ -199,7 +199,7 @@ test('缓存: 超过整段预算的文本不缓存，且保留已有小文本', 
 });
 
 // 旧的数组扫描算法仅作为差分参照，不随产品模块加载。
-function referenceBpe(piece, mergeRank, vocab) {
+function referenceBpe(piece, mergeRank) {
   const parts = Array.from(piece);
   while (parts.length >= 2) {
     let bestRank = Infinity, bestIdx = -1;
@@ -210,13 +210,22 @@ function referenceBpe(piece, mergeRank, vocab) {
     if (bestIdx < 0) break;
     parts.splice(bestIdx, 2, parts[bestIdx] + parts[bestIdx + 1]);
   }
-  return parts.filter(part => vocab.has(part)).length;
+  return parts.filter(part => Object.hasOwn(modelJson.model.vocab, part)).length;
 }
 const fsMod = require('fs');
 const pathMod = require('path');
 const modelJson = JSON.parse(fsMod.readFileSync(
   pathMod.join(__dirname, '..', 'vendor', 'deepseek-tokenizer.json'), 'utf8'));
 const tkRef = createTokenizer(modelJson, { maxPieceBytes: Infinity, bpeImpl: referenceBpe });
+
+test('随包词表覆盖所有字节符号和 BPE 合并结果', () => {
+  const { vocab, merges } = modelJson.model;
+  // 可打印字节直接映射，其余 68 个字节依次映射为 256 到 323。
+  for (const [lo, hi] of [[33, 126], [161, 172], [174, 323]]) {
+    for (let i = lo; i <= hi; i++) assert.ok(Object.hasOwn(vocab, String.fromCharCode(i)), String(i));
+  }
+  for (const pair of merges) assert.ok(Object.hasOwn(vocab, pair.replace(' ', '')), pair);
+});
 
 // mulberry32:带种子的 PRNG,失败可复现
 function mulberry32(seed) {

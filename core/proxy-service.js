@@ -2,12 +2,12 @@
 
 'use strict';
 
-const { normalizePayload, parseJsonBody, fitTokenBudget, estimatePromptBudget } = require('./payload');
+const { normalizePayload, parseJsonBody, fitTokenBudget, createPromptBudget } = require('./payload');
 const { translateUpstreamError, describeFailedStream } = require('./errors');
 const { createAggregator } = require('./completion-aggregator');
 const { countPrompt } = require('./prompt-counter');
 const { getModelMeta } = require('./model-registry');
-const { readReasoningDelta, normalizeCompletionReasoning, normalizeReasoningDelta } = require('./thinking');
+const { INTENT_KEYS, readThinkingIntent, readReasoningDelta, normalizeCompletionReasoning, normalizeReasoningDelta } = require('./thinking');
 const { startOutputTiming, recordOutput, completeOutputTiming, performanceNote, phaseNote } = require('./request-metrics');
 const { createHash } = require('crypto');
 const { performance } = require('node:perf_hooks');
@@ -168,7 +168,7 @@ function createProxyService(deps) {
   function preparePayload(ctx) {
     let payload;
     try {
-      payload = parseJsonBody(ctx.rawBody);
+      payload = ctx.chatPayload ?? parseJsonBody(ctx.rawBody);
     } catch (e) {
       return { error: { status: 400, message: e.message } };
     }
@@ -181,7 +181,15 @@ function createProxyService(deps) {
     }
     const model = requestedModel(payload);
     const limits = typeof config.limitsFor === 'function' ? config.limitsFor(model) : null;
-    normalizePayload(payload, model, metaFor(model),
+    const meta = metaFor(model);
+    if (config.fastMode && meta?.fastEffort && !INTENT_KEYS.some(k => Object.hasOwn(payload, k)) &&
+        readThinkingIntent(payload) === null) {
+      // 尊重动态能力变化，未知模型不猜测开关，客户端明确设置始终优先。
+      if (meta.fastEffort === 'none' ? !!meta.thinkingParam : meta.effortOptions?.includes(meta.fastEffort)) {
+        payload.reasoning_effort = meta.fastEffort;
+      }
+    }
+    normalizePayload(payload, model, meta,
       limits ? limits.maxOutputTokens : undefined, config.toolStripRules);
     return {
       payload, clientWantsStream,
@@ -271,7 +279,7 @@ function createProxyService(deps) {
       return true;
     };
     const release = () => { if (inflightHeld) { inflightHeld = false; inflight--; } };
-    // 过载时先拒绝，不解析大 JSON 或同步分词；所有预检出口都归还槽位。
+    // 过载时先拒绝，不解析大 JSON 或执行预算预检；所有预检出口都归还槽位。
     if (!hold()) return;
     try {
       const prepared = preparePayload(ctx);
@@ -281,11 +289,14 @@ function createProxyService(deps) {
       }
       const { clientWantsStream, contextWindow, promptTokenMarginRatio } = prepared;
       payload = prepared.payload;
-      const counted = await (deps.countPrompt || countPrompt)(payload, { signal: ac.signal });
+      const budget = createPromptBudget(payload, contextWindow, promptTokenMarginRatio);
+      const counted = await (deps.countPrompt || countPrompt)(payload, {
+        signal: ac.signal, fitsBudget: config.debugBudget ? undefined : budget.fits,
+      });
       if (ctx.clientGone() || ac.signal.aborted) return;
       ctx.promptCount = counted;
       const promptTokens = counted.exact ? counted.tokens : 0;
-      const estimate = estimatePromptBudget(payload, promptTokens, promptTokenMarginRatio);
+      const estimate = counted.exact ? budget.estimate(promptTokens) : null;
       // 资源保护触发时只放弃本地预算预检；不把字节估算当精确计数误拒请求。
       const fit = counted.exact ? fitTokenBudget(promptTokens, payload, contextWindow, estimate) : { ok: true, note: '' };
       if (config.debugBudget && counted.exact) {
@@ -304,7 +315,7 @@ function createProxyService(deps) {
         logReq(ctx.req, 413, ctx.started, ctx.size, fit.message, payload.model);
         return ctx.sendError(413, fit.message);
       }
-      const budgetNote = !counted.exact ? ` 预算预检=上游(${counted.reason})`
+      const budgetNote = counted.mode === 'fits' ? '' : !counted.exact ? ` 预算预检=上游(${counted.reason})`
         : config.debugBudget && fit.note ? ` 输出预算 ${payload.max_tokens}` : '';
       const budgetHint = counted.exact ? {
         ...estimate, promptTokens, contextWindow,
@@ -445,7 +456,6 @@ function createProxyService(deps) {
           upstreamFinishes.add(ch.finish_reason);
         }
         if (ch?.finish_reason === 'tool_calls') sawStructured = true;
-        const rDelta = readReasoningDelta(d, streamThinkingField);
         // Buffered mode holds tools separately; observing real arguments still
         // releases any small reasoning prelude without releasing the tools.
         if (!incremental && hasRealToolArguments(obj)) await prelude?.flush();
@@ -472,7 +482,7 @@ function createProxyService(deps) {
         if (sawStructured) {
           let held = obj;
           // 混合帧先交付思考，工具调用本身仍扣留。
-          if (rDelta !== null) {
+          if (readReasoningDelta(d, streamThinkingField) !== null) {
             normalizeReasoningDelta(held, streamThinkingField);
             const { reasoning_content, ...heldDelta } = held.choices[0].delta;
             await writeChunk({ ...held, usage: undefined,

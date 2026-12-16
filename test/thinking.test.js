@@ -153,6 +153,18 @@ test('翻译: 档位仅开启时发,且落在 effortOptions 内', () => {
   assert.ok(!('reasoning_effort' in b));
 });
 
+test('GLM 只转发明确指定的受支持档位，不代选默认档或猜测开关', () => {
+  const meta = require('../config').thinkingFallback['GLM-5.3-Flash'];
+  for (const value of ['low', 'high', 'max', 'none', 'medium', 'xhigh', 'unknown', undefined]) {
+    const p = value === undefined ? {} : { reasoning_effort: value };
+    applyThinking(p, meta);
+    assert.deepStrictEqual(p, ['low', 'high', 'max'].includes(value) ? { reasoning_effort: value } : {});
+  }
+  const disabled = { reasoning_effort: 'high', chat_template_kwargs: { enable_thinking: false, custom: 42 } };
+  applyThinking(disabled, meta);
+  assert.deepStrictEqual(disabled, { chat_template_kwargs: { custom: 42 } });
+});
+
 test('翻译: 未给档位时用该模型首档', () => {
   const a = {};
   applyThinking(a, DS);

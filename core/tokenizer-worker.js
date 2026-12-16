@@ -6,8 +6,7 @@ if (parentPort) {
   const tokenizer = getTokenizer();
   parentPort.on('message', ({ id, work }) => {
     try {
-      let tokens = work.overhead;
-      for (const text of work.parts) tokens += tokenizer.countText(text);
+      const tokens = tokenizer.countPreparedPrompt(work);
       parentPort.postMessage({ id, exact: true, tokens, mode: 'worker' });
     } catch (error) {
       parentPort.postMessage({ id, exact: false, reason: error.code === 'TOKENIZER_PIECE_LIMIT' ? 'piece-limit' : 'worker-error' });
