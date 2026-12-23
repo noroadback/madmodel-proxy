@@ -74,12 +74,15 @@ async function run(body, responses, overrides = {}) {
   return { ctx, seen };
 }
 
-test('快速模式只改变三个已知模型的默认值，尊重客户端开关和档位', async t => {
+test('快速模式只改变已知模型的默认值，尊重客户端开关和档位', async t => {
   t.mock.method(console, 'log', () => {});
   assert.equal(config.fastMode, false);
-  const ds = 'DeepSeek-V4.1-Flash', qwen = 'qwen3.8-27b', glm = 'GLM-5.3-Flash';
+  const ds = 'DeepSeek-V4.1-Flash', qwen4 = 'Qwen4-35B-A3B-W4A8', qwen = 'qwen3.8-27b', glm = 'GLM-5.3-Flash';
   for (const [model, input, kwargs, effort, budget] of [
     [ds, {}, { thinking: false }, undefined, 16],
+    [qwen4, {}, { enable_thinking: false }, undefined, 16],
+    [qwen4, { chat_template_kwargs: { enable_thinking: true, keep: 2 } }, { enable_thinking: true, keep: 2 }, 'low', 512],
+    [qwen4, { reasoning_effort: 'high' }, { enable_thinking: true }, 'xhigh', 512],
     [qwen, {}, { enable_thinking: false }, undefined, 16],
     [glm, {}, undefined, 'low', 512],
     [glm, { reasoning_effort: 'none' }, undefined, undefined, 512],

@@ -116,6 +116,29 @@ test('GLM 空档位表回退到实测列表，显式非空表和其他模型的�
   assert.strictEqual(getModelMeta(config, registry, glm).supportImage, false);
 });
 
+test('Qwen4 离线回退与远端探测合并后均保留快速模式与图片能力', () => {
+  const config = require('../config');
+  const registry = createModelRegistry(config);
+  const qwen4 = 'Qwen4-35B-A3B-W4A8';
+  const fallback = getModelMeta(config, registry, qwen4);
+  assert.strictEqual(fallback.supportImage, true);
+  assert.strictEqual(fallback.fastEffort, 'none');
+  assert.strictEqual(fallback.thinkingParam, 'enable_thinking');
+  assert.strictEqual(fallback.thinkingField, 'reasoning_content');
+  assert.deepStrictEqual(fallback.effortOptions, ['low', 'medium', 'xhigh']);
+
+  registry.publish([{
+    id: qwen4, ok: true, meta: {
+      supportImage: true, thinkingParam: 'enable_thinking', thinkingField: 'reasoning',
+      effortOptions: ['low', 'medium', 'xhigh'],
+    },
+  }]);
+  const merged = getModelMeta(config, registry, qwen4);
+  assert.strictEqual(merged.fastEffort, 'none');
+  assert.strictEqual(merged.thinkingField, 'reasoning');
+  assert.strictEqual(merged.supportImage, true);
+});
+
 test('深冻结:meta 也不可改(浅冻结会留下改能力标注的缝)', () => {
   const reg = createModelRegistry(CFG);
   reg.publish([{ id: 'A', ok: true, meta: { supportImage: true } }]);

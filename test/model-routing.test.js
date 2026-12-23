@@ -82,6 +82,9 @@ test('按客户端选择路由，按模型能力转换参数', async t => {
   modelRegistry.publish([
     { id: glm.id, ok: true, ms: 95, meta: glm },
     { id: 'DeepSeek-V4.1-Flash', ok: true, ms: 100, meta: config.thinkingFallback['DeepSeek-V4.1-Flash'] },
+    { id: 'Qwen4-35B-A3B-W4A8', ok: true, ms: 115, meta: {
+      supportImage: true, thinkingParam: 'enable_thinking', thinkingField: 'reasoning', effortOptions: ['low', 'medium', 'xhigh'],
+    } },
     { id: 'qwen3.8-27b', ok: true, ms: 130, meta: config.thinkingFallback['qwen3.8-27b'] },
     { id: 'DeepSeek-R1-W8A8', ok: true, ms: 140, meta: config.thinkingFallback['DeepSeek-R1-W8A8'] },
   ]);
@@ -138,12 +141,14 @@ test('按客户端选择路由，按模型能力转换参数', async t => {
     });
 
     await t.test('客户端写 qwen → 上游收到 qwen,且思考字段用 enable_thinking', async () => {
-      got = [];
-      await chat('qwen3.8-27b');
-      assert.strictEqual(got[0].model, 'qwen3.8-27b');
-      // 逐模型翻译:qwen 的开关字段是 enable_thinking,不是 thinking
-      assert.deepStrictEqual(got[0].chat_template_kwargs, { enable_thinking: true },
-        'qwen 必须用自己的字段名');
+      for (const model of ['Qwen4-35B-A3B-W4A8', 'qwen3.8-27b']) {
+        got = [];
+        await chat(model);
+        assert.strictEqual(got[0].model, model);
+        assert.deepStrictEqual(got[0].chat_template_kwargs, { enable_thinking: true },
+          `${model} 必须用自己的字段名`);
+        assert.strictEqual(got[0].reasoning_effort, 'low');
+      }
     });
 
     await t.test('GLM 三个入口的实际出站请求保留显式档位和指定工具，默认不发开关或档位', async () => {
@@ -199,6 +204,8 @@ test('按客户端选择路由，按模型能力转换参数', async t => {
 
     await t.test('Messages 和 Responses 的关闭意图仍使用模型各自的开关', async () => {
       for (const [endpoint, body, key] of [
+        ['messages', { model: 'Qwen4-35B-A3B-W4A8', thinking: { type: 'disabled' },
+          messages: [{ role: 'user', content: 'hi' }] }, 'enable_thinking'],
         ['messages', { model: 'qwen3.8-27b', thinking: { type: 'disabled' },
           messages: [{ role: 'user', content: 'hi' }] }, 'enable_thinking'],
         ['responses', { model: 'DeepSeek-V4.1-Flash', reasoning: { effort: 'none' }, input: 'hi' }, 'thinking'],
@@ -321,11 +328,29 @@ test('按客户端选择路由，按模型能力转换参数', async t => {
       }
     });
 
+    await t.test('Qwen4 按 524288 共享窗口收缩过大输出预算，流式与非流式共用预算', async () => {
+      for (const stream of [true, false]) {
+        got = [];
+        const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'Qwen4-35B-A3B-W4A8', messages: [{ role: 'user', content: 'hi' }], stream, max_tokens: 900000 }) });
+        await r.text();
+        assert.strictEqual(r.status, 200);
+        assert.strictEqual(got[0].stream, true);
+        assert.ok(got[0].max_tokens < 524288 - 1024, `Qwen4 应按 524288 共享窗口收缩，实际 ${got[0].max_tokens}`);
+        assert.ok(got[0].max_tokens > 262144, 'Qwen4 预算应大于旧版 256K 窗口');
+      }
+    });
+
     await t.test('/v1/models 按模型发布各自窗口(不再是一个统一值)', async () => {
       const r = await fetch(`http://127.0.0.1:${port}/v1/models`);
       const j = await r.json();
       const byId = Object.fromEntries(j.data.map(m => [m.id, m]));
       assert.strictEqual(byId['DeepSeek-V4.1-Flash'].context_window, 1048576);
+      assert.strictEqual(byId['Qwen4-35B-A3B-W4A8'].context_window, 524288);
+      assert.strictEqual(byId['Qwen4-35B-A3B-W4A8'].max_output_tokens, 524288);
+      assert.strictEqual(byId['Qwen4-35B-A3B-W4A8'].supports_vision, true);
+      assert.strictEqual(byId['Qwen4-35B-A3B-W4A8'].reasoning.thinking_param, 'enable_thinking');
+      assert.deepStrictEqual(byId['Qwen4-35B-A3B-W4A8'].reasoning.effort_options, ['low', 'medium', 'xhigh']);
       assert.strictEqual(byId['qwen3.8-27b'].context_window, 262144);
       assert.strictEqual(byId['qwen3.8-27b'].max_output_tokens, 262000);
       assert.strictEqual(byId['DeepSeek-R1-W8A8'].context_window, 163840);

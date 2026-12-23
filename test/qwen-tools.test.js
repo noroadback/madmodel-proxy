@@ -80,6 +80,7 @@ test('qwen 原生工具调用与选择透传', async t => {
   const getToken = createTokenCache(config);
   const modelRegistry = createModelRegistry(config);
   modelRegistry.publish([
+    { id: 'Qwen4-35B-A3B-W4A8', ok: true, ms: 95, meta: config.thinkingFallback['Qwen4-35B-A3B-W4A8'] },
     { id: 'qwen3.8-27b', ok: true, ms: 100, meta: config.thinkingFallback['qwen3.8-27b'] },
     { id: 'DeepSeek-V4.1-Flash', ok: true, ms: 110, meta: config.thinkingFallback['DeepSeek-V4.1-Flash'] },
   ]);
@@ -127,31 +128,33 @@ test('qwen 原生工具调用与选择透传', async t => {
   };
 
   try {
-    for (const stream of [true, false]) {
-      for (const choice of [undefined, 'auto', 'required', { type: 'function', function: { name: 'get_weather' } }]) {
-        await t.test(`原生调用保持选择与调用 ID：stream=${stream}, choice=${JSON.stringify(choice)}`, async () => {
-          got = [];
-          // 2026-10-17 指定工具的实测响应有完整调用，但上游结束标记为 stop。
-          frames = typeof choice === 'object' ? NATIVE_FRAMES.map(frame => {
-            const obj = JSON.parse(frame);
-            if (obj.choices[0].finish_reason === 'tool_calls') obj.choices[0].finish_reason = 'stop';
-            return JSON.stringify(obj);
-          }) : NATIVE_FRAMES;
-          const r = await chat({ model: 'qwen3.8-27b', messages: [{ role: 'user', content: '北京天气' }],
-            tools: TOOLS, stream, ...(choice === undefined ? {} : { tool_choice: choice }) });
-          assert.strictEqual(r.status, 200);
-          assert.strictEqual(got.length, 1, '原生调用只请求一次');
-          assert.deepStrictEqual(got[0].tool_choice, choice, '不得将客户端的工具选择降级为 none');
-          assert.deepStrictEqual(got[0].tools, TOOLS);
-          assert.strictEqual(got[0].stream, true, '非流式客户端的常规上游请求也使用 SSE');
-          const calls = stream ? streamParts(r.text).tc : r.json?.choices?.[0]?.message?.tool_calls;
-          const finish = stream ? streamParts(r.text).finish : r.json?.choices?.[0]?.finish_reason;
-          assert.strictEqual(calls?.length, 1);
-          assert.strictEqual(calls[0].id, NATIVE_CALL.id, '保留原生调用 ID');
-          assert.strictEqual(calls[0].type, 'function');
-          assert.deepStrictEqual(calls[0].function, NATIVE_CALL.function);
-          assert.strictEqual(finish, 'tool_calls');
-        });
+    for (const model of ['Qwen4-35B-A3B-W4A8', 'qwen3.8-27b']) {
+      for (const stream of [true, false]) {
+        for (const choice of [undefined, 'auto', 'required', { type: 'function', function: { name: 'get_weather' } }]) {
+          await t.test(`原生调用保持选择与调用 ID：model=${model}, stream=${stream}, choice=${JSON.stringify(choice)}`, async () => {
+            got = [];
+            // 指定工具的实测响应有完整调用，但上游结束标记为 stop（2026-10-17 qwen3.8 与 2026-12-21 Qwen4 均如此）。
+            frames = typeof choice === 'object' ? NATIVE_FRAMES.map(frame => {
+              const obj = JSON.parse(frame);
+              if (obj.choices[0].finish_reason === 'tool_calls') obj.choices[0].finish_reason = 'stop';
+              return JSON.stringify(obj);
+            }) : NATIVE_FRAMES;
+            const r = await chat({ model, messages: [{ role: 'user', content: '北京天气' }],
+              tools: TOOLS, stream, ...(choice === undefined ? {} : { tool_choice: choice }) });
+            assert.strictEqual(r.status, 200);
+            assert.strictEqual(got.length, 1, '原生调用只请求一次');
+            assert.deepStrictEqual(got[0].tool_choice, choice, '不得将客户端的工具选择降级为 none');
+            assert.deepStrictEqual(got[0].tools, TOOLS);
+            assert.strictEqual(got[0].stream, true, '非流式客户端的常规上游请求也使用 SSE');
+            const calls = stream ? streamParts(r.text).tc : r.json?.choices?.[0]?.message?.tool_calls;
+            const finish = stream ? streamParts(r.text).finish : r.json?.choices?.[0]?.finish_reason;
+            assert.strictEqual(calls?.length, 1);
+            assert.strictEqual(calls[0].id, NATIVE_CALL.id, '保留原生调用 ID');
+            assert.strictEqual(calls[0].type, 'function');
+            assert.deepStrictEqual(calls[0].function, NATIVE_CALL.function);
+            assert.strictEqual(finish, 'tool_calls');
+          });
+        }
       }
     }
 

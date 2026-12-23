@@ -236,6 +236,20 @@ test('parseModelList:解析真实 bundle 片段(含能力标注)', () => {
   assert.deepStrictEqual(r1.effortOptions, ['low', 'medium', 'high']);
 });
 
+test('parseModelList:解析 2026-12-19 上游 bundle 片段（DeepSeek V4.1 与 Qwen4）', () => {
+  const list = parseModelList('W0={modelList:[{label:"DeepSeek-V4.1-Flash",value:"DeepSeek-V4.1-Flash",' +
+    'max_tokens:3,supportImage:!0,thinkingParam:"thinking",thinkingField:"reasoning_content",' +
+    'effortOptions:["low","high","max"]},{label:"Qwen4-35B-A3B-W4A8",value:"Qwen4-35B-A3B-W4A8",' +
+    'max_tokens:3,supportImage:!0,thinkingParam:"enable_thinking",thinkingField:"reasoning",' +
+    'effortOptions:["low","medium","xhigh"]}]}');
+  assert.strictEqual(list.length, 2);
+  assert.deepStrictEqual(list.map(m => m.id), ['DeepSeek-V4.1-Flash', 'Qwen4-35B-A3B-W4A8']);
+  assert.strictEqual(list[1].supportImage, true);
+  assert.strictEqual(list[1].thinkingParam, 'enable_thinking');
+  assert.strictEqual(list[1].thinkingField, 'reasoning');
+  assert.deepStrictEqual(list[1].effortOptions, ['low', 'medium', 'xhigh']);
+});
+
 test('parseModelList: GLM 的带引号 null 表示没有布尔开关，缺失字段仍可回退', () => {
   const [glm, other] = parseModelList('modelList:[{label:"GLM",value:"GLM-5.3-Flash",' +
     'supportImage:!0,thinkingParam:"null",thinkingField:"reasoning",effortOptions:[]},' +

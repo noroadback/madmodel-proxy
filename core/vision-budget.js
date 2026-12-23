@@ -69,7 +69,7 @@ function dimensionEstimate(model, detail, metadata) {
   if (model === 'DeepSeek-V4.1-Flash') {
     return { tokens: deepseekImageTokens(width, height), margin: 8 };
   }
-  if (model === 'qwen3.8-27b') {
+  if (model === 'Qwen4-35B-A3B-W4A8' || model === 'qwen3.8-27b') {
     return { tokens: qwenImageTokens(width, height), margin: 8 };
   }
   return null;

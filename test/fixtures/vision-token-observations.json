@@ -1045,6 +1045,126 @@
       "imageTokens": 404,
       "promptTokens": 419,
       "baselinePromptTokens": 15
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 32,
+      "height": 32,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 66,
+      "promptTokens": 91,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 64,
+      "height": 64,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 66,
+      "promptTokens": 91,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 224,
+      "height": 224,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 66,
+      "promptTokens": 91,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 239,
+      "height": 239,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 83,
+      "promptTokens": 108,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 512,
+      "height": 512,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 258,
+      "promptTokens": 283,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 528,
+      "height": 528,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 258,
+      "promptTokens": 283,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 1024,
+      "height": 512,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 514,
+      "promptTokens": 539,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 2048,
+      "height": 2048,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 4098,
+      "promptTokens": 4123,
+      "baselinePromptTokens": 25
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 512,
+      "height": 512,
+      "count": 1,
+      "detail": "low",
+      "imageTokens": 258,
+      "promptTokens": 285,
+      "baselinePromptTokens": 27
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 512,
+      "height": 512,
+      "count": 1,
+      "detail": "high",
+      "imageTokens": 258,
+      "promptTokens": 285,
+      "baselinePromptTokens": 27
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 768,
+      "height": 1024,
+      "count": 1,
+      "detail": "auto",
+      "imageTokens": 770,
+      "promptTokens": 797,
+      "baselinePromptTokens": 27
+    },
+    {
+      "model": "Qwen4-35B-A3B-W4A8",
+      "width": 320,
+      "height": 640,
+      "count": 2,
+      "detail": "auto",
+      "imageTokens": 404,
+      "promptTokens": 431,
+      "baselinePromptTokens": 27
     }
   ]
 }
