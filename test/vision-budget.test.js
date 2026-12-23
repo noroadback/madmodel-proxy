@@ -8,6 +8,7 @@ const { estimateVisionBudget, UNKNOWN_IMAGE_TOKENS } = require('../core/vision-b
 
 const DS = 'DeepSeek-V4.1-Flash';
 const QWEN = 'qwen3.8-27b';
+const QWEN4 = 'Qwen4-35B-A3B-W4A8';
 
 function crc32(bytes) {
   let value = 0xffffffff;
@@ -75,13 +76,15 @@ test('DeepSeek official resize corrects the measured 320x640 underestimate', () 
 });
 
 test('Qwen preserves upstream half-even rounding, small-image scaling and image markers', () => {
-  for (const [width, height, tokens] of [[32, 32, 66], [512, 512, 258], [1024, 1024, 1026],
-    [768, 1024, 770], [513, 513, 258], [528, 528, 258], [529, 529, 291],
-    [560, 560, 326], [592, 592, 326], [239, 239, 83], [32, 64, 74],
-    [2048, 2048, 4098], [4096, 4096, 16386], [4160, 4160, 16386], [4096, 8192, 16292]]) {
-    const result = estimateVisionBudget(payload(QWEN, image(png(width, height))));
-    assert.equal(result.imageTokensEstimate, tokens, `${width}x${height}`);
-    assert.equal(result.imageMarginTokens, 8);
+  for (const model of [QWEN4, QWEN]) {
+    for (const [width, height, tokens] of [[32, 32, 66], [512, 512, 258], [1024, 1024, 1026],
+      [768, 1024, 770], [513, 513, 258], [528, 528, 258], [529, 529, 291],
+      [560, 560, 326], [592, 592, 326], [239, 239, 83], [32, 64, 74],
+      [2048, 2048, 4098], [4096, 4096, 16386], [4160, 4160, 16386], [4096, 8192, 16292]]) {
+      const result = estimateVisionBudget(payload(model, image(png(width, height))));
+      assert.equal(result.imageTokensEstimate, tokens, `${model} ${width}x${height}`);
+      assert.equal(result.imageMarginTokens, 8);
+    }
   }
 });
 
@@ -99,7 +102,7 @@ test('calibrated model aliases and detail values are exact, with no low-detail d
   for (const detail of [undefined, 'auto', 'low', 'high']) {
     assert.equal(estimateVisionBudget(payload(DS, image(medium, detail))).imageTokensEstimate, 184);
   }
-  for (const model of ['DeepSeek-V4-Flash-0731', 'DeepSeek-V4.1-Flash-other', 'QWEN3.8-27B', 'other', undefined]) {
+  for (const model of ['DeepSeek-V4-Flash-0731', 'DeepSeek-V4.1-Flash-other', 'QWEN3.8-27B', 'qwen4-35b-a3b-w4a8', 'other', undefined]) {
     const result = estimateVisionBudget(payload(model, image(medium)));
     assert.equal(result.imageTokensEstimate, UNKNOWN_IMAGE_TOKENS);
     assert.equal(result.imageMarginTokens, 0);

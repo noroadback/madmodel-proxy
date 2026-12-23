@@ -607,6 +607,19 @@ test('含图请求仍按文字和工具收缩；文字本身超限仍拒绝', ()
   }
 });
 
+test('逐模型上限: Qwen4 具备 524288 共享窗口和跨词表余量', () => {
+  const lim = config.limitsFor('Qwen4-35B-A3B-W4A8');
+  assert.strictEqual(lim.contextWindow, 524288);
+  assert.strictEqual(lim.maxOutputTokens, 524288);
+  assert.strictEqual(lim.promptTokenMarginRatio, 0.2);
+  // 2026-12-21 实测中文长文本：本地 94,763，上游 113,708（1.200x）。
+  const payload = { max_tokens: lim.maxOutputTokens };
+  const budget = estimatePromptBudget(payload, 94763, lim.promptTokenMarginRatio);
+  assert.strictEqual(fitTokenBudget(94763, payload, lim.contextWindow, budget).ok, true);
+  assert.ok(113708 + payload.max_tokens < lim.contextWindow);
+  assert.ok(payload.max_tokens > 400000);
+});
+
 test('逐模型上限: qwen 的值必须低于实测撞墙值 262104', () => {
   const lim = config.limitsFor('qwen3.8-27b');
   assert.ok(lim.maxOutputTokens < 262104,
@@ -707,7 +720,7 @@ test('R1 普通聊天规则同样移除 required 和指定函数要求', () => {
 });
 
 test('未命中模型的工具调用与历史保持完整', () => {
-  for (const model of ['DeepSeek-V4.1-Flash', 'qwen3.8-27b']) {
+  for (const model of ['DeepSeek-V4.1-Flash', 'Qwen4-35B-A3B-W4A8', 'qwen3.8-27b']) {
     const p = r1ToolHistory();
     p.model = model;
     const expected = structuredClone(p);

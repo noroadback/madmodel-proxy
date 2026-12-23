@@ -71,6 +71,14 @@ const MODEL_PROFILES = {
     limits: { contextWindow: 1048576, maxOutputTokens: 1048576 },
     meta: { fastEffort: 'none', thinkingParam: 'thinking', thinkingField: 'reasoning_content', effortOptions: ['low', 'high', 'max'] },
   },
+  'Qwen4-35B-A3B-W4A8': {
+    // 2026-12-21 直连报错确认 524,288 共享窗口；保留 20% 跨词表输入余量。
+    limits: { contextWindow: 524288, maxOutputTokens: 524288, promptTokenMarginRatio: 0.2 },
+    meta: {
+      supportImage: true, fastEffort: 'none', thinkingParam: 'enable_thinking',
+      thinkingField: 'reasoning_content', effortOptions: ['low', 'medium', 'xhigh'],
+    },
+  },
   'qwen3.8-27b': {
     limits: { contextWindow: 262144, maxOutputTokens: 262000, promptTokenMarginRatio: 0.2 },
     meta: { fastEffort: 'none', thinkingParam: 'enable_thinking', thinkingField: 'reasoning', effortOptions: ['low', 'medium', 'xhigh'] },

@@ -131,7 +131,7 @@ test('Qwen 每次实际发送使用独立缓存盐，其他请求内容透传', 
     });
 
     await t.test(`${mode}：其他模型无盐不注入，有盐保持原值`, async () => {
-      for (const model of ['DeepSeek-V4.1-Flash', 'DeepSeek-R1-W8A8', 'custom-model']) {
+      for (const model of ['DeepSeek-V4.1-Flash', 'Qwen4-35B-A3B-W4A8', 'DeepSeek-R1-W8A8', 'custom-model']) {
         for (const extra of [{}, { cache_salt: 'client-fixed-salt' }, { cache_salt: null }]) {
           const payload = deepFreeze({ ...request, model, stream, ...extra, __diagnostic: 'local-only' });
           const before = structuredClone(payload);
