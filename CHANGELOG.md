@@ -4,17 +4,17 @@
 
 ## 1.10.14
 
-### 适配 Qwen4-35B-A3B-W4A8 与上游模型同步（2026-12-22）
+### Qwen4 适配与校方模型更新（2026-12-23）
 
-**跟进校方模型变更。** 2026 年 12 月 21 日校园网直连实测，学校网页（前端资源更新于 12 月 19 日）已移除 `qwen3.8-27b`、`GLM-5.3-Flash` 与 `DeepSeek-R1-W8A8`，三者直连均返回“模型不存在”，并上线 `Qwen4-35B-A3B-W4A8`（响应 `model` 为 `qwen4-35b-a3b-w4a8`）。代理保留旧模型配置与 R1 普通聊天兼容规则。
+**跟进校方模型更新。** 校方网页已上线 `Qwen4-35B-A3B-W4A8`，12 月 21 日实测请求返回 `qwen4-35b-a3b-w4a8`。网页已不再列出 `qwen3.8-27b`、`GLM-5.3-Flash` 和 `DeepSeek-R1-W8A8`，三者直连均返回“模型不存在”。保留旧模型配置和 R1 的旧版普通聊天规则。
 
-**新增 Qwen4 预算与能力配置。** 在 `config.js` 中为 `Qwen4-35B-A3B-W4A8` 补充离线回退与模型配置：经上游报错确认的 524,288 token 共享上下文窗口与输出上限、20% 跨词表输入余量、图片能力标注、`enable_thinking` 思考开关、`low` / `medium` / `xhigh` 推理档位，以及快速模式默认 `none`（关闭思考）。实测确认流式与非流式均通过 `reasoning_content` 返回思考，在 Chat Completions、Messages 与 Responses 三个端点下均支持工具调用；指定函数调用返回 `finish_reason: "stop"` 时由代理校验后修正为 `tool_calls`。
+**适配 Qwen4。** `Qwen4-35B-A3B-W4A8` 支持聊天、图片、视频输入和工具调用。上游报错确认 524,288 token 的共享上下文窗口与输出上限，代理保留 20% 跨词表输入余量。离线回退和请求处理配置 `enable_thinking` 开关与 `low`、`medium`、`xhigh` 推理档位，开启快速模式时默认使用 `none` 关闭思考。流式与非流式均通过 `reasoning_content` 返回思考；指定函数调用返回 `stop` 时继续校验并修正为 `tool_calls`。
 
-**复用图片计数公式与前缀缓存。** 12 组静态 PNG 样本实测显示 `Qwen4-35B-A3B-W4A8` 与既有 `qwenImageTokens` 公式逐像素一致（`detail` 不改变用量），`core/vision-budget.js` 扩展覆盖该模型，[测试资料](test/fixtures/vision-token-observations.json) 增至 142 条去重含图观测。实测该模型复用前缀缓存时多轮思考与长文本输出均正常且首字明显提速，代理仅对旧版 `qwen3.8-27b` 保留每请求换盐，不对 `Qwen4-35B-A3B-W4A8` 注入随机 `cache_salt`，客户端传入的盐值原样转发。
+**沿用图片估算与前缀缓存。** 12 组静态 PNG 实测显示，Qwen4 图片用量与既有 Qwen 估算规则逐像素一致，`detail` 不改变用量，离线观测增至 142 条。该模型复用前缀缓存时多轮思考与长文本输出正常，首字明显提速。每请求更换缓存盐的隔离策略仅保留给旧版 `qwen3.8-27b`，不对 `Qwen4-35B-A3B-W4A8` 注入随机 `cache_salt`，客户端传入的值原样转发。
 
-**补充实测与文档更新。** 12 月 21 日经校园网直连及本机代理补测了 `Qwen4-35B-A3B-W4A8` 的首段正文延迟、TPS、前缀缓存与 `cache_salt` 隔离、跨词表文本与工具定义偏差、单账号并发上限（实测 4 路，与 DeepSeek 独立计并发）以及 `video_url`（H.264 MP4）视频输入识别（`DeepSeek-V4.1-Flash` 返回 HTTP 400 不支持）。同步更新 [README](README.md)、[预算说明](docs/TOKEN-BUDGET.md)、[性能实测](docs/PERFORMANCE.md) 与 [并发实测](docs/CONCURRENCY.md)。
+**更新文档与实测记录。** 补充 Qwen4 的快速模式首段正文延迟、TPS、前缀缓存对照、跨词表文本与工具定义偏差、单账号 4 路并发上限及视频输入验证。预算、性能与并发数据见[预算说明](docs/TOKEN-BUDGET.md)、[性能实测](docs/PERFORMANCE.md)和[并发实测](docs/CONCURRENCY.md)。
 
-Windows、Node.js 24.11.1 下通过 901 项离线测试、6 项平台检查、105 个 JavaScript 文件语法检查及本地发布检查。
+12 月 21 日通过校园网直连及本机代理实测 Qwen4，覆盖默认与快速模式、Chat Completions / Messages / Responses 三个端点的工具调用、12 组 PNG 图片计数、MP4 视频识别、前缀缓存和单账号并发；`DeepSeek-V4.1-Flash` 视频输入返回 HTTP 400 不支持。Windows、Node.js 24.11.1 下通过 901 项离线测试、6 项平台检查、105 个 JavaScript 文件语法检查及本地发布检查。
 
 ## 1.10.13
 
